@@ -1035,7 +1035,9 @@ The choice is yours; the default is allow.
 Answers are cached per provider, model, team, agent and run. Policy answers use
 `cache_ttl_seconds` (default 30). An answer that involved a cap in shadow or block
 mode can go stale within seconds, so it uses `budget_cache_ttl_seconds` (default 2)
-instead. Degraded answers are never cached. The check adds a network round trip
+instead. Degraded answers are never cached. The cache holds at most
+`max_cache_entries` answers (default 1,024); when it is full, expired answers go
+first, then the oldest. The check adds a network round trip
 on a cache miss, so it is not covered by the wrappers' under-2ms overhead figure.
 There is an async form (`acheck`, `aenforce`). It is not wired into the wrappers
 automatically.

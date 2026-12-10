@@ -337,3 +337,32 @@ def test_a_refusal_because_the_agent_is_paused_carries_the_reason_and_is_never_c
 def test_an_older_server_without_the_field_still_works():
     with patch("savi.precheck.httpx.post", return_value=_reply()):
         assert _precheck().check("openai", "gpt-4o", agent_id="a1").short_lived is False
+
+
+def test_many_runs_do_not_grow_the_cache_without_limit():
+    with patch("savi.precheck.httpx.post", return_value=_reply()):
+        pc = _precheck()
+        for i in range(10_000):
+            pc.check("openai", "gpt-4o", agent_run_id=f"run-{i}")
+    assert len(pc._cache) <= 1024
+
+
+def test_a_full_cache_drops_expired_answers_first_then_the_oldest():
+    now = [0.0]
+    normal, budget = _reply(), _reply(budget_enforced=True)
+    with patch("savi.precheck.httpx.post", return_value=normal) as post:
+        pc = _precheck(max_cache_entries=3, cache_ttl_seconds=30, budget_cache_ttl_seconds=2,
+                       _clock=lambda: now[0])
+        pc.check("openai", "gpt-4o", agent_run_id="a")          # oldest, held 30 s
+        post.return_value = budget
+        pc.check("openai", "gpt-4o", agent_run_id="short")      # held 2 s
+        post.return_value = normal
+        pc.check("openai", "gpt-4o", agent_run_id="b")
+        now[0] = 5.0                                              # "short" has expired, "a" has not
+        pc.check("openai", "gpt-4o", agent_run_id="c")
+        calls = post.call_count
+        pc.check("openai", "gpt-4o", agent_run_id="a")
+        assert post.call_count == calls                          # "a" kept: the expired answer made room
+        pc.check("openai", "gpt-4o", agent_run_id="d")           # full, nothing expired: oldest ("a") goes
+        pc.check("openai", "gpt-4o", agent_run_id="a")
+        assert post.call_count == calls + 2

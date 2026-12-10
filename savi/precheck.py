@@ -38,6 +38,7 @@ decision yourself.
 """
 import logging
 import os
+import threading
 import time
 from typing import NamedTuple, Optional
 
@@ -93,6 +94,7 @@ class PolicyPrecheck:
         cache_ttl_seconds: float = 30.0,
         budget_cache_ttl_seconds: float = 2.0,
         on_unavailable: str = "allow",
+        max_cache_entries: int = 1024,
         _clock=time.monotonic,
     ):
         if on_unavailable not in ("allow", "block"):
@@ -105,6 +107,8 @@ class PolicyPrecheck:
         self._budget_ttl = budget_cache_ttl_seconds
         self._on_unavailable = on_unavailable
         self._clock = _clock
+        self._max_entries = max(1, int(max_cache_entries))
+        self._lock = threading.Lock()
         self._cache: "dict[tuple, tuple[float, PrecheckResult]]" = {}
 
     def _key(self, provider, model, agent_id, agent_run_id, workflow_id=None, data_types=(), data_masked=False):
@@ -132,7 +136,19 @@ class PolicyPrecheck:
         # An answer about an agent can flip to "paused" within seconds, so it is held no longer than a budget answer.
         ttl = min(self._ttl, self._budget_ttl) if (result.budget_enforced or result.short_lived) else self._ttl
         if ttl > 0:
-            self._cache[key] = (self._clock() + ttl, result)
+            now = self._clock()
+            with self._lock:
+                self._cache.pop(key, None)
+                if len(self._cache) >= self._max_entries:
+                    self._prune(now)
+                self._cache[key] = (now + ttl, result)
+
+    def _prune(self, now: float) -> None:
+        # Each agent run gets its own key, so a long-lived service would grow the cache without end.
+        for k in [k for k, (expires, _) in self._cache.items() if expires <= now]:
+            del self._cache[k]
+        while len(self._cache) >= self._max_entries:
+            del self._cache[next(iter(self._cache))]
 
     @staticmethod
     def _current_run_id() -> "Optional[str]":
