@@ -90,3 +90,13 @@ def test_the_guard_itself_sees_a_send(network_attempts):
         with pytest.raises(Exception):
             send()
     assert network_attempts
+
+
+def test_reading_logs_into_a_report_never_touches_the_network(network_attempts, tmp_path):
+    record = {"id": "c1", "call_type": "acompletion", "status": "success", "model": "gpt-4o-mini", "prompt_tokens": 10,
+              "completion_tokens": 5, "startTime": 1765350000.0, "endTime": 1765350001.0, "response_cost": 0.0001,
+              "api_base": "https://api.openai.com/v1", "messages": [{"role": "user", "content": "hi"}]}
+    (tmp_path / "litellm.jsonl").write_text(__import__("json").dumps(record) + "\n", encoding="utf-8")
+    path, stats = local_report.import_logs(tmp_path, save=str(tmp_path / "r.html"), quiet=True)
+    assert stats.total == 1 and path
+    assert network_attempts == []

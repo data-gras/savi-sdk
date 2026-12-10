@@ -93,6 +93,9 @@ jobs:
           python -m venv /tmp/clean
           /tmp/clean/bin/pip install dist/*.whl
           cd /tmp
-          /tmp/clean/bin/python -c "import savi, savi.local, savi.local_report, savi.precheck, savi._fonts; from importlib.metadata import version; print('savi-sdk', version('savi-sdk'))"
+          /tmp/clean/bin/python -c "import savi, savi.local, savi.local_report, savi.log_import, savi.precheck, savi._fonts; from importlib.metadata import version; print('savi-sdk', version('savi-sdk'))"
           /tmp/clean/bin/python -m savi.local_report --demo --out /tmp/sample.html
           grep -q "@font-face" /tmp/sample.html
+          echo '{"id":"c1","call_type":"completion","status":"success","model":"gpt-4o-mini","prompt_tokens":10,"completion_tokens":5,"startTime":1765350000.0,"endTime":1765350001.0,"response_cost":0.0001}' > /tmp/litellm.jsonl
+          /tmp/clean/bin/python -m savi.local_report --import /tmp/litellm.jsonl --out /tmp/imported.html
+          grep -q "read from 1 file: 1 LiteLLM" /tmp/imported.html
