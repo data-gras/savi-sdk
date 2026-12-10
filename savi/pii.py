@@ -1,20 +1,22 @@
 import json
+import logging
 import sys
 from typing import Optional
 
-# The first 8 are generic and work the same regardless of country. The last
-# 4 (AU_*) are Australia-specific, for APRA CPG 234 compliance; they simply
-# never match on non-Australian text, so they're harmless elsewhere, but they
-# also mean no country-specific identifier is auto-detected outside Australia
-# by default (no US SSN, UK NINO, India Aadhaar, etc.). Presidio ships
-# built-in recognizers for many other countries already - pass those entity
-# names via the entities/pii_entities constructor arg to add them; see
-# https://microsoft.github.io/presidio/supported_entities/ for the current,
-# version-accurate list rather than assuming a name here is still correct.
+from savi.pii_ids import ID_ENTITIES, find_ids
+
+_log = logging.getLogger(__name__)
+
+# The first 8 are generic. The AU_* and IN_* identifiers come from savi/pii_ids.py
+# (check digits plus false-positive guards), registered in _load(); Presidio ships
+# its own Australian and Indian recognizers switched off, so they are not used.
+# Other countries' Presidio recognizers can be added by entity name via the
+# entities constructor arg; see https://microsoft.github.io/presidio/supported_entities/.
 _DEFAULT_ENTITIES = [
     "PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD",
     "IBAN_CODE", "IP_ADDRESS", "LOCATION", "DATE_TIME",
     "AU_ABN", "AU_ACN", "AU_TFN", "AU_MEDICARE",
+    "IN_AADHAAR", "IN_PAN", "IN_UPI_ID",
 ]
 
 # Common business vocabulary that Presidio's LOCATION/DATE_TIME recognizers
@@ -103,6 +105,39 @@ def fingerprint(content) -> str:
     return "".join(f"{v:08x}" for v in sig)
 
 
+def _register_id_recognizer(analyzer, language: str) -> None:
+    """Swap any Presidio recognizer for the AU/IN identifiers for SAVI's own."""
+    from presidio_analyzer import EntityRecognizer, RecognizerResult
+
+    class SaviIdRecognizer(EntityRecognizer):
+        def load(self) -> None:
+            pass
+
+        def analyze(self, text, entities, nlp_artifacts=None):
+            return [RecognizerResult(e, s, end, 1.0) for e, s, end in find_ids(text, entities)]
+
+    registry = analyzer.registry
+    registry.recognizers = [
+        r for r in registry.recognizers if not set(r.supported_entities) & ID_ENTITIES
+    ]
+    registry.add_recognizer(SaviIdRecognizer(
+        supported_entities=sorted(ID_ENTITIES), name="SaviIdRecognizer",
+        supported_language=language,
+    ))
+
+
+def _drop_inside_ids(results: list) -> list:
+    """A phone or date match inside an identifier is the same data, not a second finding."""
+    ids = [r for r in results if r.entity_type in ID_ENTITIES]
+    if not ids:
+        return results
+    return [
+        r for r in results
+        if r.entity_type in ID_ENTITIES
+        or not any(i.start <= r.start and r.end <= i.end for i in ids)
+    ]
+
+
 class PiiMasker:
     """
     Detects and masks PII in prompt messages using Microsoft Presidio.
@@ -148,6 +183,11 @@ class PiiMasker:
                 "Install with: pip install 'savi-sdk[pii]'"
             )
         self._analyzer  = AnalyzerEngine()
+        _register_id_recognizer(self._analyzer, self._language)
+        missing = sorted(set(self._entities) - set(self._analyzer.get_supported_entities(self._language)))
+        if missing:
+            # Presidio ships most country recognizers switched off; naming one is not enough.
+            _log.warning("savi: no recognizer loaded for %s; these will not be detected", ", ".join(missing))
         self._anonymizer = AnonymizerEngine()
         self._redact_op  = {"DEFAULT": OperatorConfig("replace", {"new_value": "<REDACTED>"})}
 
@@ -163,6 +203,7 @@ class PiiMasker:
                 text=text, entities=self._entities, language=self._language,
                 allow_list=self._allow_list, allow_list_match="exact",
             )
+            results = _drop_inside_ids(results)
             if not results:
                 return text, {}
             anonymized = self._anonymizer.anonymize(
