@@ -249,3 +249,99 @@ def test_pii_masker_raises_import_error_when_presidio_missing():
     with patch.dict(sys.modules, {"presidio_analyzer": None, "presidio_anonymizer": None}):
         with pytest.raises(ImportError, match="Presidio not installed"):
             PiiMasker()
+
+
+# ---------------------------------------------------------------------------
+# AU and IN identifiers against Presidio's real recognizer registry
+# ---------------------------------------------------------------------------
+
+def test_id_recognizer_replaces_presidio_country_recognizers():
+    pytest.importorskip("presidio_analyzer")
+    from presidio_analyzer import RecognizerRegistry
+    from savi.pii import _register_id_recognizer
+    from savi.pii_ids import ID_ENTITIES
+
+    registry = RecognizerRegistry()
+    registry.load_predefined_recognizers()
+    from presidio_analyzer.predefined_recognizers import AuTfnRecognizer, InPanRecognizer
+    registry.add_recognizer(AuTfnRecognizer())  # as if a future Presidio switched them on
+    registry.add_recognizer(InPanRecognizer())
+    analyzer = MagicMock(registry=registry)
+
+    _register_id_recognizer(analyzer, "en")
+
+    owners = [r for r in registry.recognizers if set(r.supported_entities) & ID_ENTITIES]
+    assert [r.name for r in owners] == ["SaviIdRecognizer"]
+    results = owners[0].analyze("TFN 123 456 782, order 123456789A", ["AU_TFN", "IN_PAN"])
+    assert [(r.entity_type, r.start, r.end, r.score) for r in results] == [("AU_TFN", 4, 15, 1.0)]
+
+
+def test_drop_inside_ids_keeps_one_finding_per_identifier():
+    from savi.pii import _drop_inside_ids
+
+    def res(entity, start, end):
+        return MagicMock(entity_type=entity, start=start, end=end)
+
+    medicare = res("AU_MEDICARE", 14, 26)
+    inside_phone = res("PHONE_NUMBER", 14, 26)
+    inside_date = res("DATE_TIME", 14, 18)
+    elsewhere = res("PERSON", 0, 5)
+    kept = _drop_inside_ids([medicare, inside_phone, inside_date, elsewhere])
+    assert kept == [medicare, elsewhere]
+    assert _drop_inside_ids([elsewhere]) == [elsewhere]
+
+
+def test_id_doc_table_matches_defaults_and_loaded_recognizers():
+    # The docs table is written by hand; 0.21.0 listed defaults that nothing loaded.
+    pytest.importorskip("presidio_analyzer")
+    import re
+    from pathlib import Path
+    from presidio_analyzer import RecognizerRegistry
+    from savi.pii import _DEFAULT_ENTITIES, _register_id_recognizer
+    from savi.pii_ids import ID_ENTITIES
+
+    doc = (Path(__file__).parent.parent / "docs" / "personal-data-ids.md").read_text(encoding="utf-8")
+    documented = set(re.findall(r"^\| `([A-Z_]+)` \|", doc, re.M))
+    assert documented == ID_ENTITIES
+    assert documented <= set(_DEFAULT_ENTITIES)
+
+    registry = RecognizerRegistry()
+    registry.load_predefined_recognizers()
+    _register_id_recognizer(MagicMock(registry=registry), "en")
+    loaded = set(registry.get_supported_entities(["en"]))
+    assert set(_DEFAULT_ENTITIES) <= loaded, set(_DEFAULT_ENTITIES) - loaded
+
+
+def test_default_entities_include_au_and_in_identifiers():
+    from savi.pii import _DEFAULT_ENTITIES
+    from savi.pii_ids import ID_ENTITIES
+    assert ID_ENTITIES <= set(_DEFAULT_ENTITIES)
+
+
+def test_mask_counts_an_identifier_once_when_phone_and_date_sit_inside_it(masker):
+    medicare = MagicMock(entity_type="AU_MEDICARE", start=14, end=26)
+    phone = MagicMock(entity_type="PHONE_NUMBER", start=14, end=26)
+    date = MagicMock(entity_type="DATE_TIME", start=14, end=18)
+    masker._analyzer.analyze.return_value = [medicare, phone, date]
+    masker._anonymizer.anonymize.return_value = MagicMock(text="Medicare card <REDACTED>")
+
+    _, counts = masker.mask("Medicare card 2123 45670 1")
+    assert counts == {"AU_MEDICARE": 1}
+
+
+def test_load_registers_the_id_recognizer():
+    pytest.importorskip("presidio_analyzer")
+    pytest.importorskip("presidio_anonymizer")
+    with patch("presidio_analyzer.AnalyzerEngine") as engine,          patch("presidio_anonymizer.AnonymizerEngine"),          patch("savi.pii._register_id_recognizer") as register:
+        PiiMasker()
+    register.assert_called_once_with(engine.return_value, "en")
+
+
+def test_load_warns_about_entities_no_recognizer_can_produce(caplog):
+    pytest.importorskip("presidio_analyzer")
+    pytest.importorskip("presidio_anonymizer")
+    with patch("presidio_analyzer.AnalyzerEngine") as engine,          patch("presidio_anonymizer.AnonymizerEngine"),          patch("savi.pii._register_id_recognizer"):
+        engine.return_value.get_supported_entities.return_value = ["PERSON", "AU_TFN"]
+        with caplog.at_level("WARNING", logger="savi.pii"):
+            PiiMasker(entities=["PERSON", "AU_TFN", "UK_NINO"])
+    assert "UK_NINO" in caplog.text and "PERSON" not in caplog.text

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Australian ID numbers (`AU_ABN`, `AU_ACN`, `AU_TFN`, `AU_MEDICARE`) are now detected. They were in the default list, but Presidio ships those recognizers switched off and savi-sdk did not switch them on, so with Presidio 2.2.366 none of them was found. savi-sdk now registers its own recognizer for them.
+- One identifier counts once: a phone number or date found inside an ID number is no longer reported as a second kind of personal data.
+
+### Added
+
+- Indian identifiers `IN_AADHAAR` (Verhoeff check), `IN_PAN` and `IN_UPI_ID`, on by default with the `pii` add-on. New module `savi.pii_ids`.
+- Rules that keep ordinary numbers from being flagged: a bare run of digits, the 3-3-3 form shared by TFN and ACN, a lower-case PAN and a UPI ID need a naming word such as `tfn` or `upi` nearby. Method, sources and measured rates: [docs/personal-data-ids.md](docs/personal-data-ids.md).
+- A warning names any entity in `pii_entities` that no loaded recognizer can find, instead of detecting nothing silently.
+
 ## 0.22.0
 
 ### Added
