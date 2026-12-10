@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.22.0
 
 ### Fixed
 
@@ -9,16 +9,11 @@
 
 ### Added
 
+- `python -m savi.local_report --import PATH...` and `local_report.import_logs()`: build the local report from logs you already have. Reads LiteLLM logging payloads, OpenTelemetry OTLP/JSON traces (GenAI model-call spans only), SAVI events and saved OpenAI or Anthropic responses, as JSON lines, one object, a list, or gzipped. Each call is rebuilt from a fixed list of fields, so prompts, answers, error messages and keys in the log never reach the report. The report says how many records it read from each kind of log and how many it skipped, and why. Duplicates (same id) are counted once. New module `savi.log_import`.
+- `--pricing FILE` and `--quiet` on the command line.
 - Indian identifiers `IN_AADHAAR` (Verhoeff check), `IN_PAN` and `IN_UPI_ID`, on by default with the `pii` add-on. New module `savi.pii_ids`.
 - Rules that keep ordinary numbers from being flagged: a bare run of digits, the 3-3-3 form shared by TFN and ACN, a lower-case PAN and a UPI ID need a naming word such as `tfn` or `upi` nearby. Method, sources and measured rates: [docs/personal-data-ids.md](docs/personal-data-ids.md).
 - A warning names any entity in `pii_entities` that no loaded recognizer can find, instead of detecting nothing silently.
-
-## 0.22.0
-
-### Added
-
-- `python -m savi.local_report --import PATH...` and `local_report.import_logs()`: build the local report from logs you already have. Reads LiteLLM logging payloads, OpenTelemetry OTLP/JSON traces (GenAI model-call spans only), SAVI events and saved OpenAI or Anthropic responses, as JSON lines, one object, a list, or gzipped. Each call is rebuilt from a fixed list of fields, so prompts, answers, error messages and keys in the log never reach the report. The report says how many records it read from each kind of log and how many it skipped, and why. Duplicates (same id) are counted once. New module `savi.log_import`.
-- `--pricing FILE` and `--quiet` on the command line.
 
 ### Changed
 
