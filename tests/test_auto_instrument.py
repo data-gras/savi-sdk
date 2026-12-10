@@ -124,6 +124,7 @@ def test_plain_anthropic_client_gets_instrumented(mock_collector):
     assert event["provider"] == "anthropic"
     assert event["tokens_in"] == 80
     assert event["tokens_out"] == 40
+    assert "tokens_cache_write" in event  # its absence would make the backend add the reads back again
 
 
 # ── finish_reason ────────────────────────────────────────────────────────

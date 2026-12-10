@@ -86,8 +86,8 @@ def fingerprint(content) -> str:
     """MinHash LSH fingerprint of JSON-normalised content (256 lowercase
     hex chars: 32 min-hash values x 8 hex chars). Near-duplicate text
     produces the same or a close signature, unlike a plain hash of the
-    raw content. Used for prompt dedup/clustering and as the cache key in
-    savi.cache.ResponseCache.
+    raw content. Used for prompt dedup and clustering only. Never use it as
+    a cache key: near-duplicates share it (savi/cache.py uses an exact hash).
 
     Returns '' for empty/too-short input, so callers can treat a falsy
     fingerprint as "never cache this".

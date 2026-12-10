@@ -243,7 +243,7 @@ async def test_async_agent_id_propagated_from_span_context(savi, mock_collector)
 def test_cache_hit_avoids_second_provider_call(mock_collector, mock_boto_client):
     savi = SaviBedrockRuntime(
         savi_key="sk_test", tenant_id="ten_test", mask_pii=False,
-        enable_cache=True, _collector=mock_collector, _client=mock_boto_client,
+        enable_cache=True, cache_scope="tenant", _collector=mock_collector, _client=mock_boto_client,
     )
     r1 = savi.converse(model_id=_MODEL_ID, messages=_MESSAGES)
     r2 = savi.converse(model_id=_MODEL_ID, messages=_MESSAGES)
@@ -280,7 +280,7 @@ def test_finish_reason_truncated_by_length(savi, mock_collector, mock_boto_clien
 async def test_async_cache_hit_avoids_second_provider_call(mock_collector, mock_boto_client):
     savi = SaviBedrockRuntime(
         savi_key="sk_test", tenant_id="ten_test", mask_pii=False,
-        enable_cache=True, _collector=mock_collector, _client=mock_boto_client,
+        enable_cache=True, cache_scope="tenant", _collector=mock_collector, _client=mock_boto_client,
     )
     r1 = await savi.converse_async(model_id=_MODEL_ID, messages=_MESSAGES)
     r2 = await savi.converse_async(model_id=_MODEL_ID, messages=_MESSAGES)

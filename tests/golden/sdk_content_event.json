@@ -1,0 +1,48 @@
+{
+  "agent_id": null,
+  "agent_run_id": null,
+  "conversation_id": "golden-conv",
+  "event_id": "evt_golden",
+  "finish_reason": "stop",
+  "history_text": "user: hello\nassistant: hi, how can I help?",
+  "is_cache_hit": false,
+  "latency_ms": 0,
+  "lsh_fingerprint": "013377ed0191380b00fd3e5a012a87a800764c0a0037fdcd003409c40074569200c4da0a00275586017bca78004421f401b572180034fd29013c61cd000bef00003a868c024448b3004246940250fa91003972830303d96200048ba2019a76110169781600d7332b009007210006f00c01a8a2170096a101000e8ea9001857ad",
+  "model": "gpt-4o",
+  "parent_span_id": null,
+  "pii_flagged": false,
+  "pii_types": null,
+  "prompt_text": "email jane@example.com",
+  "provider": "openai",
+  "response_text": "done, emailed jane@example.com",
+  "retrieved_context": [
+    {
+      "source": "kb/contacts",
+      "text": "Jane is at jane@example.com"
+    }
+  ],
+  "schema_version": "1.0",
+  "system_prompt": "You are helpful",
+  "team_id": "default",
+  "tenant_id": "ten_golden",
+  "timestamp_utc": "2000-01-01T00:00:00+00:00",
+  "tokens_cached": 0,
+  "tokens_in": 10,
+  "tokens_out": 5,
+  "tool_arguments": [
+    {
+      "arguments": "{\"to\": \"jane@example.com\"}",
+      "name": "send_email"
+    }
+  ],
+  "tool_results": [
+    {
+      "content": "sent to jane@example.com",
+      "tool_call_id": "c1"
+    }
+  ],
+  "total_tokens": 15,
+  "turn_index": 0,
+  "user_id": null,
+  "workflow_id": null
+}

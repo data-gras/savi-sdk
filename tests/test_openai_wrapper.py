@@ -514,7 +514,7 @@ def test_cache_disabled_by_default_calls_provider_every_time(mock_collector):
 def test_cache_hit_avoids_second_provider_call(mock_collector):
     client = SaviOpenAI(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(client._inner.chat.completions, "create", return_value=_mock_completion()) as mock_create:
         r1 = client.chat.completions.create(model="gpt-4o", messages=[{"role": "user", "content": "same prompt"}])
@@ -528,7 +528,7 @@ def test_cache_does_not_collide_across_different_models(mock_collector):
     # cached response just because the fingerprint used to ignore model.
     client = SaviOpenAI(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(client._inner.chat.completions, "create", return_value=_mock_completion()) as mock_create:
         client.chat.completions.create(model="gpt-4o", messages=[{"role": "user", "content": "same prompt"}])
@@ -541,7 +541,7 @@ def test_cache_does_not_collide_across_different_kwargs(mock_collector):
     # here) - must not collide on the same fingerprint either.
     client = SaviOpenAI(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(client._inner.chat.completions, "create", return_value=_mock_completion()) as mock_create:
         client.chat.completions.create(model="gpt-4o", messages=[{"role": "user", "content": "same prompt"}], temperature=0.2)
@@ -552,7 +552,7 @@ def test_cache_does_not_collide_across_different_kwargs(mock_collector):
 def test_cache_hit_emits_is_cache_hit_true(mock_collector):
     client = SaviOpenAI(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(client._inner.chat.completions, "create", return_value=_mock_completion()):
         client.chat.completions.create(model="gpt-4o", messages=[{"role": "user", "content": "same prompt"}])
@@ -565,7 +565,7 @@ def test_cache_hit_emits_is_cache_hit_true(mock_collector):
 def test_cache_miss_for_different_prompt(mock_collector):
     client = SaviOpenAI(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(client._inner.chat.completions, "create", return_value=_mock_completion()) as mock_create:
         client.chat.completions.create(model="gpt-4o", messages=[{"role": "user", "content": "prompt one"}])
@@ -584,7 +584,7 @@ def test_cache_never_replays_pii_flagged_prompts(mock_collector):
     )
     client = SaviOpenAI(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     client.chat.completions._masker = masker
 
@@ -597,7 +597,7 @@ def test_cache_never_replays_pii_flagged_prompts(mock_collector):
 def test_cache_bypassed_for_streaming_calls(mock_collector):
     client = SaviOpenAI(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(client._inner.chat.completions, "create", return_value=_mock_completion()) as mock_create:
         client.chat.completions.create(model="gpt-4o", messages=[{"role": "user", "content": "same"}], stream=True)
@@ -611,7 +611,7 @@ def test_cache_hit_response_object_identical_to_original(mock_collector):
     fields the customer's code depends on."""
     client = SaviOpenAI(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     original = _mock_completion()
     with patch.object(client._inner.chat.completions, "create", return_value=original):
@@ -626,7 +626,7 @@ def test_cache_respects_custom_ttl_and_max_size(mock_collector):
     enable/disable flag."""
     client = SaviOpenAI(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True,
+        mask_pii=False, enable_cache=True, cache_scope="tenant",
         cache_ttl_seconds=60.0, cache_max_size=5,
         _collector=mock_collector,
     )
@@ -639,7 +639,7 @@ def test_cache_respects_custom_ttl_and_max_size(mock_collector):
 async def test_async_cache_hit_avoids_second_provider_call(mock_collector):
     client = SaviAsyncOpenAI(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(
         client._inner.chat.completions, "create",
@@ -914,3 +914,68 @@ async def test_async_embeddings_emit_failure_does_not_break_caller(async_client,
         response = await async_client.embeddings.create(model="text-embedding-3-small", input="hi")
 
     assert response is mock_response
+
+
+# ── Exact cache key, end to end (13 Nov 2026) ───────────────────────────────
+
+def _long_prompt():
+    import random
+    import string
+    rnd = random.Random(3)
+    vocab = ["".join(rnd.choice(string.ascii_lowercase) for _ in range(rnd.randint(3, 9))) for _ in range(2000)]
+    return " ".join(rnd.choice(vocab) for _ in range(300))
+
+
+def test_cache_never_gives_one_account_another_accounts_answer(mock_collector):
+    # The 12 Nov finding: these two requests shared a MinHash key, so the
+    # second customer was served the first customer's answer.
+    client = SaviOpenAI(api_key="k", savi_key="sk_test", tenant_id="ten_test",
+                        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector)
+    sys_prompt = _long_prompt()
+    a, b = _mock_completion(), _mock_completion()
+    with patch.object(client._inner.chat.completions, "create", side_effect=[a, b]) as mock_create:
+        r1 = client.chat.completions.create(model="gpt-4o", messages=[
+            {"role": "system", "content": sys_prompt}, {"role": "user", "content": "Balance on account 40918812?"}])
+        r2 = client.chat.completions.create(model="gpt-4o", messages=[
+            {"role": "system", "content": sys_prompt}, {"role": "user", "content": "Balance on account 40918813?"}])
+    assert mock_create.call_count == 2
+    assert r1 is a and r2 is b
+
+
+def test_cache_default_user_scope_separates_users(mock_collector):
+    client = SaviOpenAI(api_key="k", savi_key="sk_test", tenant_id="ten_test",
+                        mask_pii=False, enable_cache=True, _collector=mock_collector)
+    msgs = [{"role": "user", "content": "my open tickets"}]
+    with patch.object(client._inner.chat.completions, "create", side_effect=[_mock_completion(), _mock_completion(), _mock_completion()]) as mock_create:
+        with SpanContext(workflow_id="wf", user_id="alice"):
+            client.chat.completions.create(model="gpt-4o", messages=msgs)
+            client.chat.completions.create(model="gpt-4o", messages=msgs)   # alice repeats: served from cache
+        with SpanContext(workflow_id="wf", user_id="bob"):
+            client.chat.completions.create(model="gpt-4o", messages=msgs)   # bob: provider called
+    assert mock_create.call_count == 2
+
+
+def test_cache_event_still_carries_the_similarity_fingerprint(mock_collector):
+    # Loop detection groups similar prompts by this fingerprint; the cache
+    # change must not alter what is sent.
+    from savi.pii import fingerprint
+    client = SaviOpenAI(api_key="k", savi_key="sk_test", tenant_id="ten_test",
+                        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector)
+    msgs = [{"role": "user", "content": "hello there"}]
+    with patch.object(client._inner.chat.completions, "create", return_value=_mock_completion()):
+        client.chat.completions.create(model="gpt-4o", messages=msgs)
+    event = mock_collector.emit.call_args_list[0][0][0]
+    assert event["lsh_fingerprint"] == fingerprint((msgs, "gpt-4o", {}))
+
+
+def test_cached_tokens_are_read_from_prompt_tokens_details(client, mock_collector):
+    # 13 Nov 2026: the wrapper read usage.cached_tokens, which OpenAI does not send, so this was always 0.
+    from types import SimpleNamespace as NS
+    r = MagicMock()
+    r.usage = NS(prompt_tokens=10_000, completion_tokens=50, total_tokens=10_050,
+                 prompt_tokens_details=NS(cached_tokens=8192))
+    r.model = "gpt-4o"
+    with patch.object(client._inner.chat.completions, "create", return_value=r):
+        client.chat.completions.create(model="gpt-4o", messages=[])
+    event = mock_collector.emit.call_args[0][0]
+    assert (event["tokens_in"], event["tokens_cached"]) == (10_000, 8192)

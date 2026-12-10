@@ -103,12 +103,30 @@ class AsyncEventEmitter:
                 )
                 if resp.status_code in _RETRYABLE_STATUS:
                     self._requeue(batch)
+            else:
+                self._log_rejected(resp)
         except httpx.RequestError as exc:
             _log.warning(
                 "savi-sdk: failed to reach %s while flushing %d event(s) - %s: %s",
                 self._endpoint, len(batch), type(exc).__name__, exc,
             )
             self._requeue(batch)
+
+    def _log_rejected(self, resp) -> None:
+        """A backend from 13 Nov 2026 stores the valid events of a batch and lists the invalid ones. They are not
+        resent (the same event would fail the same way); each is logged once with its reason."""
+        try:
+            body = resp.json()
+        except Exception:
+            return
+        rejected = body.get("rejected") if isinstance(body, dict) else None
+        if not rejected:
+            return
+        for r in rejected[:20]:
+            _log.warning("savi-sdk: event %s not stored - %s", r.get("event_id") or f"#{r.get('index')}",
+                         r.get("reason"))
+        if len(rejected) > 20:
+            _log.warning("savi-sdk: %d more event(s) not stored", len(rejected) - 20)
 
     def _requeue(self, batch: list[dict]) -> None:
         """Put a transiently-failed batch back at the front of the buffer

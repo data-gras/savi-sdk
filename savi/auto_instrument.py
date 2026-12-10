@@ -34,8 +34,13 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+from savi import usage as _usage
 from savi.context import attribution_fields
 from savi.local import resolve_emitter
+from savi.content import (
+    ContentCapture, add_content, resolve_capture, openai_response_text, openai_tool_calls,
+    openai_tool_results, anthropic_response_text, anthropic_tool_calls, anthropic_tool_results,
+)
 from savi.pii import fingerprint
 
 logger = logging.getLogger(__name__)
@@ -49,6 +54,7 @@ _state: dict = {
     "team_id": None,
     "masker": None,
     "workload_type": None,
+    "content": None,
 }
 # (cls, method_name) -> original unbound function, for disable_auto_instrumentation().
 _originals: dict = {}
@@ -71,6 +77,7 @@ def enable_auto_instrumentation(
     flush_interval_secs: float = 5.0,
     local_mode: bool = False,
     local_pricing: "dict[str, tuple[float, float]] | None" = None,
+    capture_content: "bool | ContentCapture" = False,
     _collector=None,
 ) -> None:
     """Patch openai/anthropic chat/message completion calls process-wide.
@@ -114,7 +121,7 @@ def enable_auto_instrumentation(
 
         _state.update(
             enabled=True, collector=collector, tenant_id=tenant_id, team_id=team_id,
-            masker=masker, workload_type=workload_type,
+            masker=masker, workload_type=workload_type, content=resolve_capture(capture_content),
         )
 
         _patch_openai()
@@ -131,7 +138,7 @@ def disable_auto_instrumentation() -> None:
         _originals.clear()
         _state.update(
             enabled=False, collector=None, tenant_id=None, team_id=None,
-            masker=None, workload_type=None,
+            masker=None, workload_type=None, content=None,
         )
 
 
@@ -171,28 +178,48 @@ def _mask_messages(messages):
     return masker.mask_messages(messages)
 
 
-def _emit(provider, response, latency_ms, fp, pii_flagged, pii_types) -> None:
+def _emit(provider, response, latency_ms, fp, pii_flagged, pii_types, messages=None, system=None) -> None:
     try:
         payload = _build_payload(provider, response, latency_ms, fp, pii_flagged, pii_types)
+        payload = _with_content(payload, provider, response, messages, system)
         _state["collector"].emit(payload)
     except Exception:
         # Telemetry must never break the customer's actual LLM call.
         logger.debug("savi.auto_instrument: failed to emit event", exc_info=True)
 
 
+def _with_content(payload, provider, response, messages, system):
+    capture = _state.get("content")
+    if capture is None:
+        return payload
+    if provider == "openai":
+        return add_content(payload, capture, _state["masker"], messages=messages,
+                           response_text=openai_response_text(response),
+                           tool_calls=openai_tool_calls(response),
+                           tool_results=openai_tool_results(messages))
+    return add_content(payload, capture, _state["masker"], messages=messages, system=system,
+                       response_text=anthropic_response_text(response),
+                       tool_calls=anthropic_tool_calls(response),
+                       tool_results=anthropic_tool_results(messages))
+
+
 def _build_payload(provider, response, latency_ms, fp, pii_flagged, pii_types) -> dict:
     if provider == "openai":
         tokens_in     = response.usage.prompt_tokens
         tokens_out    = response.usage.completion_tokens
-        tokens_cached = getattr(response.usage, "cached_tokens", 0)
+        tokens_cached = _usage.openai(response.usage).tokens_cached
+        writes        = {}
         total_tokens  = response.usage.total_tokens
         _choices = getattr(response, "choices", None)
         _raw_stop_reason = getattr(_choices[0], "finish_reason", None) if _choices else None
     else:  # anthropic
-        tokens_in     = response.usage.input_tokens
+        _u            = _usage.anthropic(response.usage)  # adds the cache reads and writes back into tokens_in
+        tokens_in     = _u.tokens_in
         tokens_out    = response.usage.output_tokens
-        tokens_cached = getattr(response.usage, "cache_read_input_tokens", 0)
+        tokens_cached = _u.tokens_cached
         total_tokens  = tokens_in + tokens_out
+        # Always sent for Anthropic: the backend reads its absence as the older SDK and adds the reads back again.
+        writes        = {"tokens_cache_write": _u.tokens_cache_write, "tokens_cache_write_1h": _u.tokens_cache_write_1h}
         # anthropic reports stop_reason directly on the response, no
         # choices[] wrapper.
         _raw_stop_reason = getattr(response, "stop_reason", None)
@@ -207,6 +234,7 @@ def _build_payload(provider, response, latency_ms, fp, pii_flagged, pii_types) -
         "tokens_in":       tokens_in,
         "tokens_out":      tokens_out,
         "tokens_cached":   tokens_cached,
+        **writes,
         "total_tokens":    total_tokens,
         "latency_ms":      latency_ms,
         "finish_reason":   finish_reason,
@@ -239,7 +267,7 @@ def _make_sync_wrapper(provider: str):
             response = original(self, *args, **kwargs)
             latency_ms = int((time.monotonic() - t0) * 1000)
 
-            _emit(provider, response, latency_ms, fp, pii_flagged, pii_types)
+            _emit(provider, response, latency_ms, fp, pii_flagged, pii_types, messages, kwargs.get("system"))
             return response
         return wrapper
     return make
@@ -263,7 +291,7 @@ def _make_async_wrapper(provider: str):
 
             # emit() is a plain buffer append, not a coroutine - fine to
             # call directly here without awaiting it.
-            _emit(provider, response, latency_ms, fp, pii_flagged, pii_types)
+            _emit(provider, response, latency_ms, fp, pii_flagged, pii_types, messages, kwargs.get("system"))
             return response
         return wrapper
     return make

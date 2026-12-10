@@ -7,9 +7,12 @@ from openai import OpenAI as _OpenAI
 from openai.types.chat import ChatCompletion
 from openai.types import CreateEmbeddingResponse
 from savi.context import attribution_fields
+from savi.precheck import PolicyPrecheck, aguard, guard, masked_reporter, resolve_precheck
 from savi.local import resolve_emitter
 from savi.pii import fingerprint
 from savi.cache import ResponseCache
+from savi import usage as _usage
+from savi.content import ContentCapture, resolve_capture, OpenAIContentMixin
 
 try:
     from openai import AsyncOpenAI as _AsyncOpenAI
@@ -74,10 +77,16 @@ class SaviOpenAI:
                  # Opt-in response cache, chat completions only. See
                  # savi/cache.py's ResponseCache for the safety carve-outs.
                  enable_cache: bool = False,
+                 cache_scope: str = "user",
                  cache_ttl_seconds: float = 300.0,
                  cache_max_size: int = 1000,
                  local_mode: bool = False,
                  local_pricing: "dict[str, tuple[float, float]] | None" = None,
+                 capture_content: "bool | ContentCapture" = False,
+                 # True checks SAVI's policies and caps before each call and raises SaviPolicyBlocked on a block.
+                 precheck: "bool | PolicyPrecheck | None" = None,
+                 # True sends the provider the prompt with personal data masked, so a rule that allows masked data lets it through.
+                 send_masked: bool = False,
                  _collector=None):
         self._inner     = _OpenAI(**_client_kwargs(api_key, timeout, max_retries, base_url))
         self._tenant_id = tenant_id
@@ -87,11 +96,15 @@ class SaviOpenAI:
             batch_size, flush_interval_secs, local_pricing,
         )
         masker = _build_masker(mask_pii, pii_entities, pii_exclude_entities)
-        cache  = ResponseCache(cache_ttl_seconds, cache_max_size) if enable_cache else None
+        emit   = masked_reporter(self._collector.emit, send_masked, masker)
+        cache  = ResponseCache(cache_ttl_seconds, cache_max_size, cache_scope) if enable_cache else None
         # Prevent auto_instrument from wrapping this client a second time.
         self._inner.chat.completions._savi_instrumented = True
-        self.chat       = _ChatProxy(self._inner, self._collector.emit, tenant_id, team_id, masker, workload_type, cache)
-        self.embeddings = _EmbeddingsProxy(self._inner, self._collector.emit, tenant_id, team_id, masker, embedding_workload_type)
+        self.chat       = _ChatProxy(self._inner, emit, tenant_id, team_id, masker, workload_type, cache)
+        self.chat.completions._content = resolve_capture(capture_content)
+        self.embeddings = _EmbeddingsProxy(self._inner, emit, tenant_id, team_id, masker, embedding_workload_type)
+        self.chat.completions._precheck = self.embeddings._precheck = resolve_precheck(precheck, savi_key, team_id, endpoint)
+        self.chat.completions._send_masked = self.embeddings._send_masked = send_masked
 
 
 class _ChatProxy:
@@ -99,7 +112,7 @@ class _ChatProxy:
         self.completions = _CompletionsProxy(inner, emit_fn, tenant_id, team_id, masker, workload_type, cache)
 
 
-class _CompletionsProxy:
+class _CompletionsProxy(OpenAIContentMixin):
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
         self._inner         = inner
         self._emit          = emit_fn
@@ -111,14 +124,17 @@ class _CompletionsProxy:
 
     def create(self, model: str, messages: list, **kwargs) -> ChatCompletion:
         masked_msgs, pii_flagged, pii_types = _mask(self._masker, messages)
-        fp = _cache_key(masked_msgs, model, kwargs)
+        sent = getattr(self, "_send_masked", False)
+        guard(getattr(self, "_precheck", None), "openai", model, pii_types, sent and pii_flagged)
+        fp = _prompt_fingerprint(masked_msgs, model, kwargs)
+        ck = (model, messages, kwargs)  # exact cache key input: the raw request, see savi/cache.py
         cacheable = self._cache is not None and not kwargs.get("stream")
 
         if cacheable:
-            cached = self._cache.get(fp, pii_flagged)
+            cached = self._cache.get(ck, pii_flagged)
             if cached is not None:
                 try:
-                    self._emit(_build_payload(
+                    self._emit_with_content(messages, cached, _build_payload(
                         self._tenant, self._team, cached, 0,
                         fp, pii_flagged, pii_types, self._workload_type,
                         is_cache_hit=True,
@@ -129,7 +145,7 @@ class _CompletionsProxy:
 
         t0 = time.monotonic()
         try:
-            response = self._inner.chat.completions.create(model=model, messages=messages, **kwargs)
+            response = self._inner.chat.completions.create(model=model, messages=masked_msgs if sent else messages, **kwargs)
         except Exception as exc:
             latency_ms = int((time.monotonic() - t0) * 1000)
             try:
@@ -147,10 +163,10 @@ class _CompletionsProxy:
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         if cacheable:
-            self._cache.set(fp, pii_flagged, response)
+            self._cache.set(ck, pii_flagged, response)
 
         try:
-            self._emit(_build_payload(
+            self._emit_with_content(messages, response, _build_payload(
                 self._tenant, self._team, response, latency_ms,
                 fp, pii_flagged, pii_types, self._workload_type,
             ))
@@ -177,9 +193,9 @@ def _mask(masker, messages: list):
     return messages, False, None
 
 
-def _cache_key(masked_msgs, model: str, kwargs: dict) -> str:
-    # model + kwargs (temperature, tools, etc.) are part of the key too,
-    # not just message content.
+def _prompt_fingerprint(masked_msgs, model: str, kwargs: dict) -> str:
+    # Similarity fingerprint sent with the event to group similar prompts (loop detection, clustering). Not the cache
+    # key: the response cache uses an exact hash of the raw request (savi/cache.py).
     return fingerprint((masked_msgs, model, kwargs))
 
 
@@ -195,10 +211,12 @@ class _EmbeddingsProxy:
     def create(self, model: str, input, **kwargs) -> CreateEmbeddingResponse:
         texts = input if isinstance(input, list) else [input]
         masked_texts, pii_flagged, pii_types = _mask_texts(self._masker, texts)
+        sent = getattr(self, "_send_masked", False)
+        guard(getattr(self, "_precheck", None), "openai", model, pii_types, sent and pii_flagged)
         fp = fingerprint(masked_texts)
 
         t0         = time.monotonic()
-        response   = self._inner.embeddings.create(model=model, input=input, **kwargs)
+        response   = self._inner.embeddings.create(model=model, input=_sent_input(input, masked_texts) if sent else input, **kwargs)
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         try:
@@ -209,6 +227,10 @@ class _EmbeddingsProxy:
         except Exception:
             _log.debug("savi.openai: emit failed", exc_info=True)
         return response
+
+
+def _sent_input(input, masked_texts: list):
+    return masked_texts if isinstance(input, list) else masked_texts[0]
 
 
 def _mask_texts(masker, texts: list):
@@ -277,7 +299,8 @@ def _build_payload(tenant_id, team_id, response, latency_ms, fp, pii_flagged, pi
         "model":           response.model,
         "tokens_in":       response.usage.prompt_tokens,
         "tokens_out":      response.usage.completion_tokens,
-        "tokens_cached":   getattr(response.usage, "cached_tokens", 0),
+        # The cached part is under prompt_tokens_details (savi/usage.py); usage.cached_tokens does not exist.
+        "tokens_cached":   _usage.openai(response.usage).tokens_cached,
         "total_tokens":    response.usage.total_tokens,
         "latency_ms":      latency_ms,
         "finish_reason":   _finish_reason(response),
@@ -366,10 +389,16 @@ class SaviAsyncOpenAI:
                  # collector endpoint above.
                  base_url: "str | None" = None,
                  enable_cache: bool = False,
+                 cache_scope: str = "user",
                  cache_ttl_seconds: float = 300.0,
                  cache_max_size: int = 1000,
                  local_mode: bool = False,
                  local_pricing: "dict[str, tuple[float, float]] | None" = None,
+                 capture_content: "bool | ContentCapture" = False,
+                 # True checks SAVI's policies and caps before each call and raises SaviPolicyBlocked on a block.
+                 precheck: "bool | PolicyPrecheck | None" = None,
+                 # True sends the provider the prompt with personal data masked, so a rule that allows masked data lets it through.
+                 send_masked: bool = False,
                  _collector=None):
         if _AsyncOpenAI is None:
             raise ImportError("openai>=1.0 with AsyncOpenAI support is required for SaviAsyncOpenAI")
@@ -381,11 +410,15 @@ class SaviAsyncOpenAI:
             batch_size, flush_interval_secs, local_pricing,
         )
         masker = _build_masker(mask_pii, pii_entities, pii_exclude_entities)
-        cache  = ResponseCache(cache_ttl_seconds, cache_max_size) if enable_cache else None
+        emit   = masked_reporter(self._collector.emit, send_masked, masker)
+        cache  = ResponseCache(cache_ttl_seconds, cache_max_size, cache_scope) if enable_cache else None
         # Prevent auto_instrument from wrapping this client a second time.
         self._inner.chat.completions._savi_instrumented = True
-        self.chat       = _AsyncChatProxy(self._inner, self._collector.emit, tenant_id, team_id, masker, workload_type, cache)
-        self.embeddings = _AsyncEmbeddingsProxy(self._inner, self._collector.emit, tenant_id, team_id, masker, embedding_workload_type)
+        self.chat       = _AsyncChatProxy(self._inner, emit, tenant_id, team_id, masker, workload_type, cache)
+        self.chat.completions._content = resolve_capture(capture_content)
+        self.embeddings = _AsyncEmbeddingsProxy(self._inner, emit, tenant_id, team_id, masker, embedding_workload_type)
+        self.chat.completions._precheck = self.embeddings._precheck = resolve_precheck(precheck, savi_key, team_id, endpoint)
+        self.chat.completions._send_masked = self.embeddings._send_masked = send_masked
 
 
 class _AsyncChatProxy:
@@ -393,7 +426,7 @@ class _AsyncChatProxy:
         self.completions = _AsyncCompletionsProxy(inner, emit_fn, tenant_id, team_id, masker, workload_type, cache)
 
 
-class _AsyncCompletionsProxy:
+class _AsyncCompletionsProxy(OpenAIContentMixin):
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
         self._inner         = inner
         self._emit          = emit_fn
@@ -405,14 +438,17 @@ class _AsyncCompletionsProxy:
 
     async def create(self, model: str, messages: list, **kwargs) -> ChatCompletion:
         masked_msgs, pii_flagged, pii_types = _mask(self._masker, messages)
-        fp = _cache_key(masked_msgs, model, kwargs)
+        sent = getattr(self, "_send_masked", False)
+        await aguard(getattr(self, "_precheck", None), "openai", model, pii_types, sent and pii_flagged)
+        fp = _prompt_fingerprint(masked_msgs, model, kwargs)
+        ck = (model, messages, kwargs)  # exact cache key input: the raw request, see savi/cache.py
         cacheable = self._cache is not None and not kwargs.get("stream")
 
         if cacheable:
-            cached = self._cache.get(fp, pii_flagged)
+            cached = self._cache.get(ck, pii_flagged)
             if cached is not None:
                 try:
-                    self._emit(_build_payload(
+                    self._emit_with_content(messages, cached, _build_payload(
                         self._tenant, self._team, cached, 0,
                         fp, pii_flagged, pii_types, self._workload_type,
                         is_cache_hit=True,
@@ -423,7 +459,7 @@ class _AsyncCompletionsProxy:
 
         t0 = time.monotonic()
         try:
-            response = await self._inner.chat.completions.create(model=model, messages=messages, **kwargs)
+            response = await self._inner.chat.completions.create(model=model, messages=masked_msgs if sent else messages, **kwargs)
         except Exception as exc:
             latency_ms = int((time.monotonic() - t0) * 1000)
             try:
@@ -441,12 +477,12 @@ class _AsyncCompletionsProxy:
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         if cacheable:
-            self._cache.set(fp, pii_flagged, response)
+            self._cache.set(ck, pii_flagged, response)
 
         # emit() is synchronous (a plain buffer append), so it's called
         # directly here rather than awaited.
         try:
-            self._emit(_build_payload(
+            self._emit_with_content(messages, response, _build_payload(
                 self._tenant, self._team, response, latency_ms,
                 fp, pii_flagged, pii_types, self._workload_type,
             ))
@@ -467,10 +503,12 @@ class _AsyncEmbeddingsProxy:
     async def create(self, model: str, input, **kwargs) -> CreateEmbeddingResponse:
         texts = input if isinstance(input, list) else [input]
         masked_texts, pii_flagged, pii_types = _mask_texts(self._masker, texts)
+        sent = getattr(self, "_send_masked", False)
+        await aguard(getattr(self, "_precheck", None), "openai", model, pii_types, sent and pii_flagged)
         fp = fingerprint(masked_texts)
 
         t0         = time.monotonic()
-        response   = await self._inner.embeddings.create(model=model, input=input, **kwargs)
+        response   = await self._inner.embeddings.create(model=model, input=_sent_input(input, masked_texts) if sent else input, **kwargs)
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         try:

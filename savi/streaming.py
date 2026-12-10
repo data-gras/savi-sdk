@@ -18,6 +18,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+from savi import usage as _usage
 from savi.context import attribution_fields
 
 _log = logging.getLogger("savi.streaming")
@@ -32,6 +33,8 @@ class StreamState:
         self.tokens_in = 0
         self.tokens_out = 0
         self.tokens_cached = 0
+        self.tokens_cache_write = 0
+        self.tokens_cache_write_1h = 0
         self.usage_reported = False
         self.text_chunks = 0
         self.finish_reason: "str | None" = None
@@ -53,6 +56,8 @@ def build_payload(state: StreamState, *, tenant_id, team_id, latency_ms: int, fi
         "tokens_in":       state.tokens_in,
         "tokens_out":      tokens_out,
         "tokens_cached":   min(state.tokens_cached, state.tokens_in),
+        "tokens_cache_write": min(state.tokens_cache_write, state.tokens_in),
+        "tokens_cache_write_1h": min(state.tokens_cache_write_1h, state.tokens_cache_write),
         "total_tokens":    state.tokens_in + tokens_out,
         "latency_ms":      latency_ms,
         "timestamp_utc":   datetime.now(timezone.utc).isoformat(),
@@ -200,8 +205,8 @@ def observe_anthropic(state: StreamState, event) -> None:
         if getattr(message, "model", None):
             state.model = message.model
         if usage is not None:
-            state.tokens_in = int(getattr(usage, "input_tokens", 0) or 0)
-            state.tokens_cached = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
+            u = _usage.anthropic(usage)  # input_tokens leaves out cache reads and writes
+            state.tokens_in, state.tokens_cached, state.tokens_cache_write, state.tokens_cache_write_1h = u
             state.tokens_out = int(getattr(usage, "output_tokens", 0) or 0)
             state.usage_reported = True
     elif kind == "message_delta":
@@ -278,7 +283,6 @@ def observe_bedrock(state: StreamState, event) -> None:
         state.finish_reason = stop[:32]
     usage = (event.get("metadata") or {}).get("usage")
     if usage:
-        state.tokens_in = int(usage.get("inputTokens", 0) or 0)
+        state.tokens_in, state.tokens_cached, state.tokens_cache_write, _ = _usage.bedrock(usage)
         state.tokens_out = int(usage.get("outputTokens", 0) or 0)
-        state.tokens_cached = int(usage.get("cacheReadInputTokens", 0) or 0)
         state.usage_reported = True

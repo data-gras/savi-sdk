@@ -242,7 +242,7 @@ async def test_async_agent_id_propagated_from_span_context(savi_async, mock_coll
 def test_cache_hit_avoids_second_provider_call(mock_collector, mock_mistral_client):
     savi = SaviMistral(
         api_key="test-key", savi_key="sk_test", tenant_id="ten_test", mask_pii=False,
-        enable_cache=True, _collector=mock_collector, _client=mock_mistral_client,
+        enable_cache=True, cache_scope="tenant", _collector=mock_collector, _client=mock_mistral_client,
     )
     r1 = savi.chat.complete(model=_MODEL, messages=_MESSAGES)
     r2 = savi.chat.complete(model=_MODEL, messages=_MESSAGES)
@@ -274,7 +274,7 @@ def test_finish_reason_captured_from_choices(savi, mock_collector, mock_mistral_
 async def test_async_cache_hit_avoids_second_provider_call(mock_collector, mock_mistral_client_async):
     savi_async = SaviMistral(
         api_key="test-key", savi_key="sk_test", tenant_id="ten_test", mask_pii=False,
-        enable_cache=True, _collector=mock_collector, _client=mock_mistral_client_async,
+        enable_cache=True, cache_scope="tenant", _collector=mock_collector, _client=mock_mistral_client_async,
     )
     r1 = await savi_async.chat.complete_async(model=_MODEL, messages=_MESSAGES)
     r2 = await savi_async.chat.complete_async(model=_MODEL, messages=_MESSAGES)

@@ -12,7 +12,7 @@ PII flags, and carbon automatically, with zero changes to your prompts or model 
 
 > **The SAVI service is hosted and closed-source. This SDK is the open-source client.**
 > You do not need an account to start: [Local Mode](#start-here-try-it-from-zero) runs on your own computer
-> and sends nothing out. To use SAVI across your company, [book a demo](https://datagras.com/savi/contact?utm_source=github&utm_medium=readme&utm_campaign=sdk-readme) and we will set it up with you.
+> and sends nothing out. To use SAVI across your company, [book a demo](https://www.datagras.com/savi/contact?utm_source=github&utm_medium=readme&utm_campaign=sdk-readme) and we will set it up with you.
 
 > **New here? Start with the two-page overview.**
 >
@@ -30,10 +30,9 @@ Runnable examples, from "needs nothing" to "needs a provider key", live in
 
 This part assumes you know nothing. You do not need a SAVI account or a SAVI server. Local mode runs inside your own program on your own computer, and nothing leaves it. You need Python and one AI provider key (this guide uses OpenAI). A test costs a few cents.
 
-This guide needs savi-sdk 0.16 or newer. After step 4, check with `pip show savi-sdk`.
+This guide needs savi-sdk 0.20 or newer. After step 4, check with `pip show savi-sdk`.
 
 No key yet? Jump to [Try it without a key](#try-it-without-a-key).
-
 
 ### 1. Install Python
 
@@ -133,9 +132,11 @@ You may also see a line that starts with "PII masking is on by default but Presi
 
 How to read a line: the status (`OK`, `CACHE` when the answer came from your own cache, `FAIL`), the provider and model, tokens in and out, how long the call took, and the cost. A `~` before a cost means it is an estimate from the prices you entered. Any labels (workflow, agent, user) come last.
 
-Now open `savi-report.html` in your browser (double-click it). It is one file with everything inside. [See a sample report](https://htmlpreview.github.io/?https://github.com/data-gras/savi-sdk/blob/main/docs/sample-report.html) before you run anything.
+Now open `savi-report.html` in your browser (double-click it). It is one file with everything inside. The top of the sample report looks like this ([open the full sample](https://htmlpreview.github.io/?https://github.com/data-gras/savi-sdk/blob/main/docs/sample-report.html)):
 
-The full report also lists every call and the prices it used.
+![The top of a SAVI local report: a headline, six totals, cost by model, and what SAVI noticed](https://raw.githubusercontent.com/data-gras/savi-sdk/main/docs/sample-report.png)
+
+The full report also lists every call, the prices it used, and a box that explains what local mode cannot show.
 
 ### 8. Add your own prices
 
@@ -189,7 +190,7 @@ python -m savi.doctor
 
 ### What local mode does not do
 
-It shows one run on one computer. It has no history across runs, no view of other teams, no spend limits, no rules, and no alerts. Those come when SAVI is connected to your company. [Book a demo](https://datagras.com/savi/contact?utm_source=github&utm_medium=readme&utm_campaign=sdk-readme) and tell us which providers and tools your teams use.
+It shows one run on one computer. It has no history across runs, no view of other teams, no spend limits, no rules, and no alerts. Those come when SAVI is connected to your company. [Book a demo](https://www.datagras.com/savi/contact?utm_source=github&utm_medium=readme&utm_campaign=sdk-readme) and tell us which providers and tools your teams use.
 
 ### Do I need a SAVI server?
 
@@ -213,6 +214,9 @@ pip install "savi-sdk[mistral]"     # Mistral AI
 
 # PII masking (requires spaCy model, see below)
 pip install "savi-sdk[pii]"
+
+# OTLP trace export to your own Datadog/Honeycomb/Grafana/Jaeger, see below
+pip install "savi-sdk[otel]"
 
 # Everything
 pip install "savi-sdk[all]"
@@ -244,7 +248,7 @@ See [Local Mode](#local-mode) below for the full picture (what's included,
 optional cost estimates). Every provider wrapper supports `local_mode=True`
 the same way.
 
-Once your company has a SAVI account ([ask us](https://datagras.com/savi/contact?utm_source=github&utm_medium=readme&utm_campaign=sdk-readme)),
+Once your company has a SAVI account ([ask us](https://www.datagras.com/savi/contact?utm_source=github&utm_medium=readme&utm_campaign=sdk-readme)),
 swap in your real `savi_key`/`tenant_id` instead and telemetry goes to SAVI
 itself rather than your terminal — same call, same code shape either way:
 
@@ -267,9 +271,15 @@ response = client.chat.completions.create(
 SAVI captures: tokens in/out, cost (USD + AUD), latency, model, carbon, LSH fingerprint.
 Nothing changes in the API call; your app code is identical either way.
 
-**Streaming (`stream=True`)** is reported for the OpenAI, Anthropic, Azure OpenAI, Mistral and Cohere wrappers (sync and async), Google Vertex (`generate_content(..., stream=True)`, sync) and Bedrock (`converse_stream`, sync). Your code gets a thin wrapper around the real stream: same chunks, same errors, and you can end it early with `.close()` or a `with` block. SAVI records one event when the stream ends, fails, or is closed early. The event has the model, token counts, finish reason and response time. It never has the text of a streamed reply.
-
-OpenAI only reports token usage in a stream if you pass `stream_options={"include_usage": True}`. Without it `tokens_in` is 0 and `tokens_out` counts the chunks that carried text, so cost is understated. A stream that is dropped without being finished or closed records nothing. The opt-in response cache skips streamed calls.
+**Streaming (`stream=True`)** is reported for the OpenAI, Anthropic, Azure OpenAI, Mistral and Cohere wrappers (sync and async), Google Vertex (`generate_content(..., stream=True)`, sync) and Bedrock (`converse_stream`, sync): your code
+gets a thin wrapper around the real stream (same chunks, same errors; use `.close()` or a `with` block to end
+early), and SAVI receives one event when the stream ends, fails, or is closed early. That event has model, token
+counts, finish reason and latency, and never the text of a streamed reply (content capture does not apply to
+streams in this version). OpenAI only reports token usage in a stream if you pass
+`stream_options={"include_usage": True}`; without it `tokens_in` is 0 and `tokens_out` is a count of chunks that
+carried text, so cost is understated. A stream dropped without being finished or closed sends nothing. Bedrock's `converse_stream` returns the provider's dict with its `stream` entry wrapped. Only
+the Python SDK does this: the other SDKs and the browser extension do not report streamed calls. The
+opt-in response cache skips streamed calls.
 
 LangChain, LlamaIndex, CrewAI, and gateway/router setups (LiteLLM, an
 internal proxy) are not officially tested or supported. For LangChain
@@ -284,20 +294,6 @@ LiteLLM don't necessarily share that same call path, so the same reasoning
 doesn't automatically extend to them. Check with your SAVI contact for the
 current provider/framework support matrix before integrating into a
 codebase that streams or uses an agent framework.
-
----
-
-## How this compares
-
-Most LLM observability tools take one of two shapes: a proxy you route
-calls through by swapping your base URL (Helicone, Portkey), or a server
-you deploy and point your app at (Langfuse runs on Postgres, ClickHouse,
-Redis, and S3; Phoenix ships as a Docker container). savi-sdk is neither.
-It's a Python import that wraps your existing client in-process; your call
-still goes straight to the provider, nothing sits in the request path, and
-nothing gets deployed, not even for [Local Mode](#local-mode)'s zero-account
-path. A real SAVI account changes where the telemetry goes (SAVI's backend
-instead of your terminal), not how the SDK runs.
 
 ---
 
@@ -441,7 +437,8 @@ model, and other options) comes in again within `cache_ttl_seconds`, the
 provider is never called again and the prior response is returned instantly.
 
 ```python
-client = SaviOpenAI(api_key="sk-...", local_mode=True, enable_cache=True)
+# An answer that does not depend on who asks: share it across the client.
+client = SaviOpenAI(api_key="sk-...", local_mode=True, enable_cache=True, cache_scope="tenant")
 
 r1 = client.chat.completions.create(
     model="gpt-4o", messages=[{"role": "user", "content": "What are your business hours?"}],
@@ -451,9 +448,27 @@ r1 = client.chat.completions.create(
 r2 = client.chat.completions.create(
     model="gpt-4o", messages=[{"role": "user", "content": "What are your business hours?"}],
 )
-# cache hit: same fingerprint, within the 300s default TTL -> OpenAI is
+# cache hit: exactly the same request within the 300s default TTL -> OpenAI is
 # never called; r2 is r1, returned instantly at no additional cost
 ```
+
+The key is an exact SHA-256 of the whole request: model, every message
+(including the system prompt and any retrieved text), tools and settings. One
+changed character is a different key. A value the SDK cannot encode exactly
+(anything other than JSON values, bytes, pydantic models and dataclasses)
+makes that call skip the cache.
+
+`cache_scope` decides who can receive a cached answer:
+
+- `"user"` (the default): only the same user, taken from the active
+  `savi.start_run(..., user_id=...)` context. A call with no user in context is
+  not cached, and the SDK logs one warning saying so.
+- `"tenant"`: anyone using this client. Use it only for answers that do not
+  depend on who asks or what they may see.
+
+The expiry limits how stale an answer can be; it does not make reusing an
+answer correct. If what a user may see changes (a role is removed), a cached
+answer can still be returned until it expires.
 
 Useful for FAQ-style workloads or an agent loop that keeps re-asking the same
 question. Two things worth knowing before you rely on it:
@@ -464,22 +479,21 @@ question. Two things worth knowing before you rely on it:
   replicas/pods, each one has its own separate cache — there's no shared or
   distributed cache across instances.
 - **Never caches anything flagged as PII**, on both the read and the write
-  side, even if `mask_pii=True`. This is a deliberate safety gate on top of
-  masking itself: two different real prompts can mask down to an identical
-  redacted template (e.g. two different names), and without this gate one
-  person's cached answer could otherwise be served to someone else's lookup.
+  side, when `mask_pii=True`.
+- **Cached answers are held in your app's memory** and can contain sensitive
+  text. Give the process the same access and retention care as your own data.
 
-Not to be confused with the LSH fingerprint's *other* use (previous section):
-that fingerprint is also sent to SAVI on every call, cached or not, for
-prompt-dedup analytics. That's a separate, SAVI-backend feature — it needs a
-real account to do anything useful with the fingerprint, whereas the cache
-above needs nothing beyond this SDK.
+The cache does not use the LSH fingerprint (previous section). That fingerprint
+groups similar prompts, so near-duplicates share it; it is sent to SAVI on
+every call for prompt-dedup analytics and loop detection. Until the SDK change
+of 13 November 2026 it was also the cache key, which let two prompts differing
+only in an account number share a cached answer.
 
-Config: `cache_ttl_seconds` (default `300`), `cache_max_size` (default `1000`,
+Config: `cache_scope` (default `"user"`), `cache_ttl_seconds` (default `300`), `cache_max_size` (default `1000`,
 oldest entries evicted first once full). Not available on the
 [auto-instrumentation](#auto-instrumentation-for-multi-agent-hand-offs) path;
 use `SaviOpenAI`/`SaviAnthropic`/etc. directly to use it. Also skipped for any
-call with `stream=True` (see the streaming note above).
+call with `stream=True` (see the streaming note in Quick Start above).
 
 ---
 
@@ -533,6 +547,39 @@ enable_auto_instrumentation(local_mode=True)
 ```
 
 ---
+
+## Sending prompt and response text (opt-in, off by default)
+
+By default the SDK sends only metadata: tokens, cost, latency, a fingerprint, and PII counts. It never sends what was said. If your workspace has turned on content capture in SAVI (with its consent and settings), you can also have the SDK send the latest user message, the response, the tool calls and results, the system prompt, the earlier messages and any retrieved documents, so they can be reviewed and replayed under SAVI's access controls.
+
+```python
+import savi
+from savi import SaviOpenAI
+
+client = SaviOpenAI(api_key="...", savi_key="sk_...", tenant_id="ten_acme",
+                    capture_content=True)
+
+with savi.conversation("support-4711"):          # groups the calls and numbers them 0, 1, 2
+    client.chat.completions.create(model="gpt-4o", messages=[...])
+    client.chat.completions.create(model="gpt-4o", messages=[...])
+```
+
+- **Off unless you ask.** `capture_content=True` sends every part. To send only some, pass `ContentCapture(prompt=True, response=True, tools=False, system=False, history=False, retrieval=False)`.
+- **Six parts, each its own switch on the server.** `prompt_text` is the latest user message, `system_prompt` the system prompt, `history_text` the earlier messages, `response_text` the reply, `tool_arguments` and `tool_results` the tool calls, and `retrieved_context` the documents you declare (below). A part is stored only when the workspace has switched that part on for the agent and environment. SDK versions before this split sent the whole conversation in `prompt_text`.
+- **Retrieved documents are declared, not detected.** SAVI cannot see inside your search or vector store, so wrap the call:
+
+  ```python
+  with savi.retrieval([{"source": c.source, "text": c.text} for c in chunks]):
+      client.chat.completions.create(model="gpt-4o", messages=[...])
+  ```
+
+  Each item can be a string or a dict. Outside the block nothing is sent. Documents can hold whole customer files, so the workspace switch is off until someone turns it on.
+- **SAVI still decides what is kept.** The server stores the text only if your workspace has opted in for that agent and environment, and it masks the text again on arrival with its own redactor. If the workspace has not opted in, the text is discarded on arrival and never stored.
+- **Masked here first when it can be.** With `mask_pii` on and the `pii` extra installed, the text is masked before it leaves your process.
+- **Never in logs.** Local mode and the OTLP export never carry content.
+- **Bounded.** Each field is cut to the server's 10,000-character limit (the newest part is kept), so long text can never make SAVI reject the event.
+- **Not for streamed calls.** Streamed responses are not recorded at all, content or metadata, in this version.
+- **Works with** OpenAI, Azure OpenAI, Anthropic, Mistral, Cohere, Bedrock (`converse`), Vertex (text prompts only) and `enable_auto_instrumentation(capture_content=True)`.
 
 ## Local Mode
 
@@ -857,6 +904,156 @@ response, anything) it returns `(None, None)`, matching PII masking's fail-safe
 behavior. Omit `judge_score`/`judge_explanation` from your `POST /v1/outcomes`
 body entirely if you get `(None, None)` back, same as any other optional field.
 
+### Rubric evaluators (opt-in, sampled)
+
+`RubricEvaluator` scores one response against a named rubric: `groundedness`
+(needs `context=`), `relevance` or `pass_fail`. It uses the same `local` or
+`byo_cloud` judge as above and returns only a `RubricResult(rubric, score, label)`.
+The judge's free text is never returned, because it can quote your prompt or
+response.
+
+```python
+from savi import RubricEvaluator, SampledEvaluator
+
+judge = SampledEvaluator(RubricEvaluator(), sample_rate=0.05)  # default is 0: off
+result = judge.evaluate(
+    "groundedness", prompt, response, context=retrieved_text,
+    backend="local", model="your-judge-model",
+)
+if result:  # None when skipped by sampling, or on any failure
+    requests.post(..., json={
+        "agent_run_id": run_id, "outcome_status": "...", "outcome_source": "automated_test",
+        "outcome_timestamp": now, "judge_score": result.score,
+        "judge_rubric": result.rubric, "judge_label": result.label,
+    })
+```
+
+Sampling is off until you set a rate; each judged call costs tokens on your judge
+model, and 5% is a reasonable place to start. As with `explain()`, SAVI does not
+grade answers itself and does not verify a judge's accuracy. `tests/golden/`
+holds a labelled groundedness set; set `SAVI_JUDGE_GOLDEN_MODEL` to measure how
+often your chosen judge agrees with those human labels before trusting its scores.
+The backend stores `judge_rubric` and `judge_label` only when the tenant's
+`outcome_explainer` flag is on, like `judge_score`.
+
+---
+
+## Stopping a call before it is made (opt-in policy and budget check)
+
+The provider wrappers report each call *after* it returns, so a SAVI `block`
+policy or a spend cap is recorded at intake and cannot stop that call. To have a
+policy or a cap stop the call itself, turn on the check in the wrapper:
+
+```python
+from savi import SaviOpenAI, SaviPolicyBlocked
+
+client = SaviOpenAI(api_key="...", savi_key="sk_...", tenant_id="...", team_id="engineering", precheck=True)
+try:
+    client.chat.completions.create(model="gpt-4o", messages=[...])
+except SaviPolicyBlocked as blocked:
+    print(blocked.result.reason)      # plain-language why; the provider was never called
+```
+
+`precheck=True` checks before every chat, embedding or message call, in
+`SaviOpenAI`, `SaviAsyncOpenAI`, `SaviAnthropic` and `SaviAsyncAnthropic`. Answers
+from the response cache are checked too. It sends the active run's agent, so agent
+rules and a paused agent apply. Pass a `PolicyPrecheck` instead of `True` to set
+its timeout or `on_unavailable`. The other wrappers do not have the option yet.
+
+Or ask SAVI yourself, before any call:
+
+```python
+from savi import PolicyPrecheck, SaviPolicyBlocked
+
+precheck = PolicyPrecheck(savi_key="sk_...", team_id="engineering")
+try:
+    precheck.enforce("openai", "gpt-4o", agent_id="support-bot")
+except SaviPolicyBlocked as blocked:
+    print(blocked.result.reason)      # plain-language why
+else:
+    client.chat.completions.create(...)
+```
+
+Nothing runs unless you call it, so the wrappers keep their latency. The check
+is a read-only dry run on the server (no event is recorded; the real call is
+recorded when the wrapper reports it) and it evaluates the same policies, scope,
+canary rollout and precedence as intake. Pass `event_id=` (the id the event will
+carry) so a canary rollout treats the check and the event the same, and
+`estimated_cost_usd=` if a policy uses a cost condition or you want a spend cap
+to count the call you are about to make; SAVI does not estimate the cost for you.
+
+### Spend caps
+
+A budget pool or a team cap can be set, in SAVI, to one of three modes:
+
+- `alert` (the default): SAVI alerts when the cap is reached. The check never
+  refuses a call because of it.
+- `shadow`: the check still allows the call and sets `result.shadow_would_block`,
+  so you can see what a block would have refused before turning it on. A cap has
+  to run in shadow before it can be set to block.
+- `block`: once spend has reached the cap the check answers `block`, and
+  `enforce` raises `SaviPolicyBlocked`. `result.reason_code` is `"budget_cap"` and
+  `result.deciding_cap` names the cap and its spend.
+
+If someone with edit access has paused budget enforcement in SAVI, every cap acts
+as `alert`. A cap that would have refused or shadow-flagged the call then answers
+`allow` with `result.enforcement_paused` set to `True`, so you can tell that
+apart from a call that was simply under its cap. Neither `shadow_would_block` nor a
+block is reported while paused.
+
+A team cap needs only the `team_id` you gave the client. A pool cap is by agent
+run, so pass `agent_run_id=` or call inside an active `SpanContext`, and its run id
+is used automatically.
+
+```python
+with SpanContext(workflow_id="support"):           # run id is picked up
+    precheck.enforce("openai", "gpt-4o", estimated_cost_usd="0.02")
+```
+
+A cap is **not an exact ceiling**. SAVI adds a call's cost when the call is
+reported, after it has finished, so calls already in flight when the cap is
+reached can push spend past it, and a team's total can lag by a few seconds more.
+The check only helps for calls your code checks first.
+
+### Personal data in the prompt
+
+With `precheck=True`, the wrappers also send the check the types of personal
+data the SDK found in the prompt (the types only, never the text), so a SAVI
+rule about a data type can refuse the call before it is made.
+
+Pass `send_masked=True` to send the provider the masked prompt instead of the
+original. The check and the report then say the data was masked, which a rule
+that allows masked data accepts. It needs masking to work: install
+`savi-sdk[pii]` and leave `mask_pii` on, or the client raises `ValueError` when
+it is created. Available in the same four wrappers as `precheck=`.
+
+### Agents paused by loop protection
+
+If an agent makes more calls than its limit allows in a short window (by default more than 5 in 30 seconds), SAVI's loop protection pauses it for two minutes. The check refuses calls from a paused agent: `result.decision` is `"block"` and `result.reason_code` is `"agent_paused"`, and `enforce` raises `SaviPolicyBlocked`. Pass `agent_id=` so the check knows which agent is asking.
+
+This only works for calls you check first. A call that never asks is not stopped, and SAVI does not switch an agent off at the provider. The pause clears by itself after the two minutes. A refusal for this reason is never cached, so the next call asks again.
+
+### When SAVI cannot answer
+
+By default the check fails open: a timeout (default 250 ms), an unreachable SAVI,
+any error, or an answer SAVI marks `degraded` returns `allow` with `degraded=True`
+rather than raising, because an outage must not stop your application. If you
+would rather refuse a call than risk overspend, pass `on_unavailable="block"`:
+an unavailable answer then becomes a `block` with `reason_code == "unavailable"`.
+The choice is yours; the default is allow.
+
+### Caching
+
+Answers are cached per provider, model, team, agent and run. Policy answers use
+`cache_ttl_seconds` (default 30). An answer that involved a cap in shadow or block
+mode can go stale within seconds, so it uses `budget_cache_ttl_seconds` (default 2)
+instead. Degraded answers are never cached. The cache holds at most
+`max_cache_entries` answers (default 1,024); when it is full, expired answers go
+first, then the oldest. The check adds a network round trip
+on a cache miss, so it is not covered by the wrappers' under-2ms overhead figure.
+There is an async form (`acheck`, `aenforce`). It is not wired into the wrappers
+automatically.
+
 ---
 
 ## Alerting to your own systems (generic webhook)
@@ -936,6 +1133,38 @@ Grafana Agent, and Datadog's OpenMetrics check.
 
 ---
 
+## OTLP trace export (OpenTelemetry)
+
+Every wrapper can *also* emit each call as a standard OpenTelemetry span
+(GenAI semantic conventions: `gen_ai.request.model`, `gen_ai.usage.input_tokens`,
+etc.) to an OTLP endpoint of your choice — your own Datadog, Honeycomb,
+Grafana Tempo, Jaeger, or any other OTel-compatible backend. This is
+additive: it doesn't replace or change anything sent to SAVI itself, and
+works the same in `local_mode=True` or with a real SAVI account.
+
+Off by default. Enable it by setting an endpoint:
+
+```bash
+pip install "savi-sdk[otel]"
+export SAVI_OTLP_EXPORT_ENDPOINT="http://localhost:4318/v1/traces"
+# Optional:
+export SAVI_OTLP_SERVICE_NAME="my-agent-service"       # default: savi-instrumented-app
+export SAVI_OTLP_EXPORT_HEADERS="Authorization=Bearer <token>"  # comma-separated key=value pairs
+```
+
+No code changes needed — every `Savi*` wrapper picks this up automatically
+through the same `resolve_emitter()` path they already use. If the `otel`
+extra isn't installed, or the collector is unreachable, this fails silently
+(a single warning is logged) and never affects SAVI's own telemetry.
+
+The exported span contains only what already leaves your process for SAVI's
+own pipeline — tokens, latency, model, finish reason, and correlation IDs
+(`savi.workflow_id`, `savi.agent_run_id`, etc., namespaced so they never
+collide with standard `gen_ai.*` attributes). It never includes raw prompt
+or completion text, matching every wrapper's existing PII-masking behavior.
+
+---
+
 ## What happens if SAVI is unreachable
 
 Telemetry delivery **never blocks or raises in your application code**,
@@ -977,6 +1206,9 @@ that doesn't touch the network regardless of `savi_key`/`local_mode`.
 | `enable_cache` | — | `False` (see [Response caching](#response-caching), 100% local) |
 | `cache_ttl_seconds` | — | `300.0` (only used when `enable_cache=True`) |
 | `cache_max_size` | — | `1000` (oldest entries evicted first; only used when `enable_cache=True`) |
+| — | `SAVI_OTLP_EXPORT_ENDPOINT` | unset (OTLP export off); see [OTLP trace export](#otlp-trace-export-opentelemetry) |
+| — | `SAVI_OTLP_SERVICE_NAME` | `"savi-instrumented-app"` (only used when `SAVI_OTLP_EXPORT_ENDPOINT` is set) |
+| — | `SAVI_OTLP_EXPORT_HEADERS` | unset (only used when `SAVI_OTLP_EXPORT_ENDPOINT` is set) |
 
 ---
 
