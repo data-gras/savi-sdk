@@ -2,21 +2,23 @@
 
 [Back to the README](https://github.com/data-gras/savi-sdk#readme)
 
-With the `pii` add-on, savi-sdk flags these identifiers in prompts and replaces them with `<REDACTED>` before anything reaches SAVI:
+With the `pii` add-on, savi-sdk flags these identifiers in prompts and replaces them with `<REDACTED>` in what it sends to SAVI. The prompt sent to your model provider is not changed.
 
-| Entity | What it is | Check used |
-|---|---|---|
-| `AU_ABN` | Australian Business Number, 11 digits | ABR check: subtract 1 from the first digit, weight, divisible by 89 |
-| `AU_ACN` | Australian Company Number, 9 digits | weights 8 to 1, complement check digit |
-| `AU_TFN` | Tax File Number, 9 digits | weights 1,4,3,7,5,8,6,9,10, divisible by 11 |
-| `AU_MEDICARE` | Medicare card number, 10 digits (an 11th, the individual reference number, is allowed) | first digit 2 to 6; 9th digit is the weighted sum of the first 8 mod 10 |
-| `IN_AADHAAR` | Aadhaar, 12 digits | never starts with 0 or 1; Verhoeff check digit |
-| `IN_PAN` | Permanent Account Number, `AAAAA9999A` | structure only, see below |
-| `IN_UPI_ID` | UPI ID, `name@handle` | structure only, see below |
+| Entity | What it is | Check used | Confidence |
+|---|---|---|---|
+| `AU_ABN` | Australian Business Number, 11 digits | ABR check: subtract 1 from the first digit, weight, divisible by 89 | checksum-verified |
+| `AU_ACN` | Australian Company Number, 9 digits | weights 8 to 1, complement check digit | checksum-verified |
+| `AU_TFN` | Tax File Number, 9 digits | weights 1,4,3,7,5,8,6,9,10, divisible by 11 | checksum-verified |
+| `AU_MEDICARE` | Medicare card number, 10 digits (an 11th, the individual reference number, is allowed) | first digit 2 to 6; 9th digit is the weighted sum of the first 8 mod 10 | checksum-verified |
+| `IN_AADHAAR` | Aadhaar, 12 digits | never starts with 0 or 1; Verhoeff check digit | checksum-verified |
+| `IN_PAN` | Permanent Account Number, `AAAAA9999A` | structure only, see below | structure-only |
+| `IN_UPI_ID` | UPI ID, `name@handle` | structure only, see below | context-required |
 
 All seven are on by default, along with the generic types (names, e-mail addresses, phone numbers, card numbers and others). Install with `pip install "savi-sdk[pii]"` and `python -m spacy download en_core_web_lg`.
 
-A check digit tells you a number could be a real ID. It cannot tell you the number was issued to anyone.
+A check digit tells you a number could be a real ID. It cannot tell you the number was issued to anyone. `checksum-verified` means the check digit passed; `structure-only` means the shape is right but there is no check digit to test; `context-required` means the shape alone is too common, so a naming word or a mobile number is also needed (see below).
+
+`tests/test_pii.py` reads the entity column of this table and fails if any entity is missing from the defaults or is not produced by the recognizers savi-sdk loads.
 
 ## When a number is flagged
 
@@ -46,7 +48,8 @@ Other rules:
 ## What is not covered
 
 - Older 8-digit TFNs.
-- A PAN's last letter is a check character, but its method is not published, so savi-sdk checks only the structure: five letters, four digits, a letter. The fourth letter is the holder type (A, B, C, F, G, H, J, K, L, P or T), and serial `0000` is rejected.
+- Aadhaar Virtual IDs (16 digits).
+- A PAN's last letter is a check character, but its method is not published, so savi-sdk checks only the structure: five letters, four digits, a letter. The fourth letter is the holder type: A, B, C, F, G, H, J, L, P or T, plus K, which python-stdnum also accepts (it describes K as "Krish (Trust Krish)"). savi-sdk keeps K because missing a real PAN costs more than the extra strings it lets through. Serial `0000` is rejected.
 - UPI IDs whose local part is not a mobile number, unless a naming word is nearby. NPCI's list of handles could not be read from its website, so savi-sdk does not use a handle list.
 - Indian GSTIN, passport, voter ID and vehicle registration numbers.
 - Other countries' ID numbers. Presidio ships recognizers for some of them, but most are switched off. If you name one in `pii_entities` and it is not loaded, savi-sdk logs a warning that names it.
@@ -61,13 +64,13 @@ savi-sdk now removes any Presidio recognizer for these seven names and registers
 
 **Check digits.** `scripts/check_ids_against_stdnum.py` compares savi-sdk's checks with [python-stdnum](https://arthurdejong.org/python-stdnum/) 2.2 on 200,000 random numbers per type, with a fixed seed:
 
-| Type | Random numbers that pass | Disagreements with python-stdnum |
+| Type | Random values that pass | Disagreements with python-stdnum |
 |---|---|---|
 | ABN, 11 digits | 1.06% | 23, all starting `10` (below) |
 | ACN, 9 digits | 10.17% | 0 |
 | TFN, 9 digits | 9.24% | 0 |
 | Aadhaar, 12 digits | 8.01% | 0 |
-| PAN, `AAAAA9999A` | 42.46% | 0 |
+| PAN, `AAAAA9999A` | 42.46%, a structure check, not a check digit: 11 of 26 holder letters is 42.31% | 0 (structure check) |
 | Medicare, 10 digits | 4.99% | python-stdnum has no Medicare check |
 
 The ABN difference: the ABR's published check accepts a first pair of `10`, because 10 and 99 leave the same remainder after dividing by 89. python-stdnum only accepts pairs from 11 to 99. savi-sdk follows the ABR. The 23 numbers are 0.01% of those tested.

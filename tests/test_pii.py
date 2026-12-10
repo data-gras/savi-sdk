@@ -291,6 +291,27 @@ def test_drop_inside_ids_keeps_one_finding_per_identifier():
     assert _drop_inside_ids([elsewhere]) == [elsewhere]
 
 
+def test_id_doc_table_matches_defaults_and_loaded_recognizers():
+    # The docs table is written by hand; 0.21.0 listed defaults that nothing loaded.
+    pytest.importorskip("presidio_analyzer")
+    import re
+    from pathlib import Path
+    from presidio_analyzer import RecognizerRegistry
+    from savi.pii import _DEFAULT_ENTITIES, _register_id_recognizer
+    from savi.pii_ids import ID_ENTITIES
+
+    doc = (Path(__file__).parent.parent / "docs" / "personal-data-ids.md").read_text(encoding="utf-8")
+    documented = set(re.findall(r"^\| `([A-Z_]+)` \|", doc, re.M))
+    assert documented == ID_ENTITIES
+    assert documented <= set(_DEFAULT_ENTITIES)
+
+    registry = RecognizerRegistry()
+    registry.load_predefined_recognizers()
+    _register_id_recognizer(MagicMock(registry=registry), "en")
+    loaded = set(registry.get_supported_entities(["en"]))
+    assert set(_DEFAULT_ENTITIES) <= loaded, set(_DEFAULT_ENTITIES) - loaded
+
+
 def test_default_entities_include_au_and_in_identifiers():
     from savi.pii import _DEFAULT_ENTITIES
     from savi.pii_ids import ID_ENTITIES

@@ -198,28 +198,20 @@ client = SaviOpenAI(..., pii_entities=["PERSON", "EMAIL_ADDRESS", "AU_TFN"])
 client = SaviOpenAI(..., pii_exclude_entities=["LOCATION", "DATE_TIME"])
 ```
 
-Supported Australian entities: `AU_ABN`, `AU_ACN`, `AU_TFN`, `AU_MEDICARE`
-(APRA CPG 234 compliance).
+Country identifiers on by default: Australian `AU_ABN`, `AU_ACN`, `AU_TFN`,
+`AU_MEDICARE` and Indian `IN_AADHAAR`, `IN_PAN`, `IN_UPI_ID`. savi-sdk detects
+these itself, with check digits and rules that keep ordinary numbers from being
+flagged: see [Australian and Indian ID numbers](personal-data-ids.md).
 
-**Using this outside Australia.** The 4 entities above are Australia-specific;
-everything else in the default list (`PERSON`, `EMAIL_ADDRESS`, `PHONE_NUMBER`,
-`CREDIT_CARD`, `IBAN_CODE`, `IP_ADDRESS`, `LOCATION`, `DATE_TIME`) is generic
-and works identically regardless of where you or your users are. Having the AU
-entities enabled doesn't break or misfire for non-Australian data, they just
-never match anything, so nothing needs to be turned off. But it also means a
-US/UK/India/etc. deployment gets no *country-specific* identifier detection by
-default the way Australia does (no automatic SSN, NINO, or Aadhaar detection,
-for example) unless you opt in.
-
-The underlying detection library, [Microsoft
-Presidio](https://microsoft.github.io/presidio/supported_entities/), ships
-built-in recognizers for many other countries already, so this is a matter of
-using `pii_entities` to add the ones relevant to you, not a limitation of this
-SDK. Check Presidio's own supported-entities list for the exact,
-version-current identifiers for your country before using them; the list
-above is only what SAVI's own default enables. Example shape (verify exact
-names against the link above; do not copy these as a promise of what's
-currently supported without checking):
+**Other countries.** The other defaults (`PERSON`, `EMAIL_ADDRESS`,
+`PHONE_NUMBER`, `CREDIT_CARD`, `IBAN_CODE`, `IP_ADDRESS`, `LOCATION`,
+`DATE_TIME`) are not tied to a country. The underlying library, [Microsoft
+Presidio](https://microsoft.github.io/presidio/supported_entities/), has
+recognizers for some other countries' IDs, but in Presidio 2.2.366 most are
+switched off, so naming one in `pii_entities` is not enough. The US entities
+(`US_SSN`, `US_PASSPORT`, `US_DRIVER_LICENSE` and others) and `UK_NHS` do load.
+If you name an entity that no loaded recognizer produces, savi-sdk logs a
+warning that names it.
 
 ```python
 # e.g. adding US-specific identifiers to the default list

@@ -62,6 +62,7 @@ It shows one run on one computer. It has no history across runs, no view of othe
 | Page | What is in it |
 |---|---|
 | [Getting started](https://github.com/data-gras/savi-sdk/blob/main/docs/getting-started.md) | Step by step from a new computer: install, first calls, your prices, sharing the report, fixing common problems |
+| [Australian and Indian ID numbers](https://github.com/data-gras/savi-sdk/blob/main/docs/personal-data-ids.md) | Which IDs are flagged, the check digits, and how false alarms were measured |
 | [Read logs you already have](https://github.com/data-gras/savi-sdk/blob/main/docs/log-import.md) | LiteLLM, OpenTelemetry, SAVI events and saved API responses |
 | [Reference](https://github.com/data-gras/savi-sdk/blob/main/docs/reference.md) | Install options, each provider, personal-data masking, response caching, agent tracing, outcomes, the pre-call check, alerts, OpenTelemetry export, configuration |
 | [Examples](https://github.com/data-gras/savi-sdk/tree/main/examples) | Runnable scripts, from "needs nothing" to "needs a provider key" |
