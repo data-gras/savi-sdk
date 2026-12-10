@@ -14,6 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
+    # Local AWS emulator for tests/test_bedrock_wrapper_integration.py; that test skips when the URL is unset.
+    services:
+      aws-emulator:
+        image: floci/floci:2.1.0
+        ports: ["4566:4566"]
 
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +38,8 @@ jobs:
 
       - name: Run tests
         run: pytest --tb=short -q
+        env:
+          SAVI_TEST_AWS_EMULATOR_URL: "http://localhost:4566"
 
       - name: Run tests with coverage (Python 3.11 only, for the badge)
         if: matrix.python-version == '3.11'
@@ -51,6 +58,18 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage.xml
           fail_ci_if_error: false
+
+  bandit:
+    name: Security scan (Bandit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install bandit
+      - name: Fail on high-severity findings
+        run: bandit -r savi/ --severity-level high --confidence-level medium
 
   package:
     # The test job runs from the source folder, where a module or data file left out of the wheel still imports.
