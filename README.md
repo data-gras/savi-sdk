@@ -1015,6 +1015,18 @@ reported, after it has finished, so calls already in flight when the cap is
 reached can push spend past it, and a team's total can lag by a few seconds more.
 The check only helps for calls your code checks first.
 
+### Personal data in the prompt
+
+With `precheck=True`, the wrappers also send the check the types of personal
+data the SDK found in the prompt (the types only, never the text), so a SAVI
+rule about a data type can refuse the call before it is made.
+
+Pass `send_masked=True` to send the provider the masked prompt instead of the
+original. The check and the report then say the data was masked, which a rule
+that allows masked data accepts. It needs masking to work: install
+`savi-sdk[pii]` and leave `mask_pii` on, or the client raises `ValueError` when
+it is created. Available in the same four wrappers as `precheck=`.
+
 ### Agents paused by loop protection
 
 If an agent makes more calls than its limit allows in a short window (by default more than 5 in 30 seconds), SAVI's loop protection pauses it for two minutes. The check refuses calls from a paused agent: `result.decision` is `"block"` and `result.reason_code` is `"agent_paused"`, and `enforce` raises `SaviPolicyBlocked`. Pass `agent_id=` so the check knows which agent is asking.
