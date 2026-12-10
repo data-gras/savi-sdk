@@ -1,5 +1,11 @@
 # savi-sdk
 
+[![Tests](https://github.com/data-gras/savi-sdk/actions/workflows/test.yml/badge.svg)](https://github.com/data-gras/savi-sdk/actions/workflows/test.yml)
+[![codecov](https://codecov.io/gh/data-gras/savi-sdk/branch/main/graph/badge.svg)](https://codecov.io/gh/data-gras/savi-sdk)
+[![PyPI version](https://img.shields.io/pypi/v/savi-sdk.svg)](https://pypi.org/project/savi-sdk/)
+[![Python versions](https://img.shields.io/pypi/pyversions/savi-sdk.svg)](https://pypi.org/project/savi-sdk/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
 Lightweight observability SDK for LLM costs, carbon, and compliance.
 Drop one wrapper around your LLM calls. SAVI captures spend, tokens, latency,
 PII flags, and carbon automatically, with zero changes to your prompts or model logic.
@@ -7,6 +13,16 @@ PII flags, and carbon automatically, with zero changes to your prompts or model 
 > **The SAVI service is hosted and closed-source. This SDK is the open-source client.**
 > You do not need an account to start: [Local Mode](#start-here-try-it-from-zero) runs on your own computer
 > and sends nothing out. To use SAVI across your company, [book a demo](https://www.datagras.com/savi/contact?utm_source=github&utm_medium=readme&utm_campaign=sdk-readme) and we will set it up with you.
+
+> **New here? Start with the two-page overview.**
+>
+> - **[How the SDK works](https://htmlpreview.github.io/?https://github.com/data-gras/savi-sdk/blob/main/docs/how-it-works.html)**: five steps from install to a report you can send.
+> - **[See a sample report](https://htmlpreview.github.io/?https://github.com/data-gras/savi-sdk/blob/main/docs/sample-report.html)**: what you get at the end.
+>
+> Both open in your browser. To keep a copy, download them from the [`docs`](https://github.com/data-gras/savi-sdk/tree/main/docs) folder.
+
+Runnable examples, from "needs nothing" to "needs a provider key", live in
+[`examples/`](https://github.com/data-gras/savi-sdk/tree/main/examples).
 
 ---
 
@@ -116,9 +132,9 @@ You may also see a line that starts with "PII masking is on by default but Presi
 
 How to read a line: the status (`OK`, `CACHE` when the answer came from your own cache, `FAIL`), the provider and model, tokens in and out, how long the call took, and the cost. A `~` before a cost means it is an estimate from the prices you entered. Any labels (workflow, agent, user) come last.
 
-Now open `savi-report.html` in your browser (double-click it). It is one file with everything inside. The top of the sample report looks like this ([open the full sample](docs/sample-report.html)):
+Now open `savi-report.html` in your browser (double-click it). It is one file with everything inside. The top of the sample report looks like this ([open the full sample](https://htmlpreview.github.io/?https://github.com/data-gras/savi-sdk/blob/main/docs/sample-report.html)):
 
-![The top of a SAVI local report: a headline, six totals, cost by model, and what SAVI noticed](docs/sample-report.png)
+![The top of a SAVI local report: a headline, six totals, cost by model, and what SAVI noticed](https://raw.githubusercontent.com/data-gras/savi-sdk/main/docs/sample-report.png)
 
 The full report also lists every call, the prices it used, and a box that explains what local mode cannot show.
 
@@ -1184,4 +1200,4 @@ that doesn't touch the network regardless of `savi_key`/`local_mode`.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/data-gras/savi-sdk/blob/main/LICENSE).
