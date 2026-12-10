@@ -6,6 +6,7 @@
     # when the script ends, a summary prints and savi-report.html is written
 
 No API key? Try it with made-up calls:  python -m savi.local_report --demo
+Logs you already have (LiteLLM, OpenTelemetry, JSON lines):  python -m savi.local_report --import logs/
 Nothing here uses the network.
 """
 import argparse
@@ -17,7 +18,7 @@ import sys
 from collections import Counter, OrderedDict
 from importlib.metadata import PackageNotFoundError, version
 
-from savi import local
+from savi import local, log_import
 from savi._brand import LOGO_PNG_BASE64
 from savi._fonts import FONT_FACE_CSS
 
@@ -104,7 +105,8 @@ def _c(code, text):
 
 
 def _secs(ms):
-    ms = ms or 0
+    if ms is None:
+        return "-"
     return f"{ms / 1000:.1f} s" if ms >= 1000 else f"{ms} ms"
 
 
@@ -124,6 +126,10 @@ def _price(v):
     return f"${whole}.{frac.ljust(2, '0')}"
 
 
+def _n(count, word):
+    return f"{count:,} {word}{'' if count == 1 else 's'}"
+
+
 def _tags(e):
     return " ".join(f"{k.split('_')[0]}={e[k]}" for k in ("workflow_id", "agent_id", "user_id") if e.get(k))
 
@@ -135,9 +141,12 @@ def _flags(e):
     if e.get("is_cache_hit"):
         out.append("answered from cache")
     if e.get("pii_flagged"):
-        found = ", ".join(f"{k} x{v}" for k, v in (e.get("pii_types") or {}).items())
-        out.append("personal data: " + (found or "found"))
+        out.append("personal data: " + _pii_text(e))
     return out
+
+
+def _pii_text(e):
+    return ", ".join(f"{k} x{v}" for k, v in (e.get("pii_types") or {}).items()) or "found"
 
 
 def _cost_text(e):
@@ -145,10 +154,11 @@ def _cost_text(e):
         return "-"
     if e.get("cost_usd") is None:
         return "no price"
-    text = "~" + _money(e["cost_usd"]) if e["cost_usd"] else "$0.00"
+    mark = "" if e.get("cost_source") == "log" else "~"
+    text = mark + _money(e["cost_usd"]) if e["cost_usd"] else "$0.00"
     if e.get("cost_saved_usd"):
-        text += f" (saved ~{_money(e['cost_saved_usd'])})"
-    return text
+        text += f" (saved {mark}{_money(e['cost_saved_usd'])})"
+    return text + (" (log)" if e.get("cost_source") == "log" else "")
 
 
 def format_event(e):
@@ -171,7 +181,8 @@ def summarize(events=None):
     billable = [e for e in ev if not e.get("is_error")]
     priced = [e for e in billable if e.get("cost_usd") is not None]
     unpriced = sorted({str(e.get("model")) for e in billable if e.get("cost_usd") is None})
-    latencies = [e.get("latency_ms") or 0 for e in billable if not e.get("is_cache_hit")]
+    # A log without timings gives no latency; such calls are left out of the average, not counted as 0.
+    latencies = [e["latency_ms"] for e in billable if not e.get("is_cache_hit") and e.get("latency_ms") is not None]
     pii_types = Counter()
     for e in ev:
         pii_types.update(e.get("pii_types") or {})
@@ -181,20 +192,25 @@ def summarize(events=None):
             groups.setdefault(e["lsh_fingerprint"], []).append(e)
     # A prompt answered from the cache never reached the provider, so only calls that were sent count as repeats.
     repeats = [g for g in groups.values() if sum(1 for e in g if not e.get("is_cache_hit")) >= 2]
-    slowest = max((e for e in billable if not e.get("is_cache_hit")), key=lambda e: e.get("latency_ms") or 0, default=None)
+    slowest = max((e for e in billable if not e.get("is_cache_hit") and e.get("latency_ms") is not None),
+                  key=lambda e: e["latency_ms"], default=None)
     return {
         "calls": len(ev),
         "errors": len(ev) - len(billable),
         "tokens_in": sum(e.get("tokens_in") or 0 for e in ev),
         "tokens_out": sum(e.get("tokens_out") or 0 for e in ev),
-        "avg_latency_ms": int(sum(latencies) / len(latencies)) if latencies else 0,
+        "avg_latency_ms": int(sum(latencies) / len(latencies)) if latencies else None,
+        "timed_calls": len(latencies),
         "cost_usd": sum(e["cost_usd"] for e in priced) if priced else None,
         "priced_calls": len(priced),
+        "log_priced_calls": sum(1 for e in priced if e.get("cost_source") == "log"),
         "billable_calls": len(billable),
         "unpriced_models": unpriced,
         "cache_hits": sum(1 for e in ev if e.get("is_cache_hit")),
         "saved_usd": sum(e.get("cost_saved_usd") or 0 for e in ev),
         "pii_calls": sum(1 for e in ev if e.get("pii_flagged")),
+        # pii_flagged None: the log came from a tool that does not check for personal data.
+        "pii_checked": sum(1 for e in ev if e.get("pii_flagged") is not None),
         "pii_types": dict(pii_types),
         "repeats": repeats,
         "slowest": slowest,
@@ -206,23 +222,39 @@ def _coverage(s):
     if s["cost_usd"] is None:
         return "No prices added yet."
     if s["priced_calls"] == s["billable_calls"]:
-        return f"Cost covers all {s['billable_calls']} calls."
-    return f"Cost covers {s['priced_calls']} of {s['billable_calls']} calls. No price for: {', '.join(s['unpriced_models'])}."
+        text = f"Cost covers all {s['billable_calls']} calls."
+    else:
+        text = f"Cost covers {s['priced_calls']} of {s['billable_calls']} calls. No price for: {', '.join(s['unpriced_models'])}."
+    if s["log_priced_calls"]:
+        which = "All of them use" if s["log_priced_calls"] == s["priced_calls"] else f"{s['log_priced_calls']:,} of them use"
+        text += f" {which} the cost LiteLLM recorded in its log, marked (log)."
+    return text
+
+
+def _pii_card(s):
+    if s["pii_checked"] == 0:
+        return "not checked"
+    if s["pii_checked"] < s["calls"]:
+        return f"{s['pii_calls']} of {s['pii_checked']} checked"
+    return f"{s['pii_calls']}"
 
 
 def print_summary(events=None):
     s = summarize(events)
     print(_c("1", "\n  Summary") + "  (this computer only; nothing was sent anywhere)")
     cost = "not shown (add your prices)" if s["cost_usd"] is None else "about " + _money(s["cost_usd"])
+    avg = "not in the logs" if s["avg_latency_ms"] is None else _secs(s["avg_latency_ms"])
     print(f"    {s['calls']} calls, {s['errors']} failed   tokens in {s['tokens_in']:,} / out {s['tokens_out']:,}   "
-          f"average response {_secs(s['avg_latency_ms'])}")
+          f"average response {avg}")
     print(f"    cost {cost}. {_coverage(s)}")
     if s["cache_hits"]:
         print(f"    {s['cache_hits']} answered from the cache" + (f", saving about {_money(s['saved_usd'])}" if s["saved_usd"] else ""))
     if s["pii_calls"]:
-        found = ", ".join(f"{k} x{v}" for k, v in s["pii_types"].items())
+        found = ", ".join(f"{k} x{v}" for k, v in s["pii_types"].items()) or "types not recorded"
         print(f"    personal data found in {s['pii_calls']} call{'s' if s['pii_calls'] != 1 else ''}: {found}")
-    if s["cost_usd"] is not None:
+    if s["pii_checked"] < s["calls"]:
+        print(f"    {_n(s['calls'] - s['pii_checked'], 'call')} not checked for personal data (their logs do not record it)")
+    if s["cost_usd"] is not None and s["priced_calls"] > s["log_priced_calls"]:
         print("    Costs marked ~ use the prices you entered. They are estimates, not a bill.")
 
 
@@ -280,11 +312,23 @@ def _e(x):
     return html.escape("" if x is None else str(x))
 
 
-def _clock(ts):
+def _clock(ts, with_date=False):
+    if not ts:
+        return "-"
     try:
-        return datetime.datetime.fromisoformat(ts).astimezone().strftime("%H:%M:%S")
+        return datetime.datetime.fromisoformat(ts).astimezone().strftime("%d %b %H:%M:%S" if with_date else "%H:%M:%S")
     except Exception:
         return _e(ts)
+
+
+def _spans_days(events):
+    days = set()
+    for e in events:
+        try:
+            days.add(datetime.datetime.fromisoformat(e.get("timestamp_utc")).astimezone().date())
+        except Exception:
+            continue
+    return len(days) > 1
 
 
 def _neutral_names(events):
@@ -317,9 +361,12 @@ def _headline(s):
 def _seen(s):
     items = []
     if s["pii_calls"]:
-        found = ", ".join(f"{_e(k)} ({v})" for k, v in s["pii_types"].items())
-        items.append(f"<b>Personal data</b> was found in {s['pii_calls']} of {s['calls']} calls: {found}. "
+        found = ", ".join(f"{_e(k)} ({v})" for k, v in s["pii_types"].items()) or "types not recorded in the log"
+        items.append(f"<b>Personal data</b> was found in {s['pii_calls']} of {s['pii_checked']} checked calls: {found}. "
                      "The text itself is not in this report.")
+    if s["pii_checked"] < s["calls"]:
+        items.append(f"<b>{_n(s['calls'] - s['pii_checked'], 'call')} not checked for personal data.</b> "
+                     "Their logs do not record whether a prompt held personal data.")
     for i, group in enumerate(s["repeats"]):
         cached = sum(1 for e in group if e.get("is_cache_hit"))
         sent = len(group) - cached
@@ -328,7 +375,7 @@ def _seen(s):
                      "If the answers were the same each time, the agent may be stuck.")
     if s["errors"]:
         items.append(f"<b>{s['errors']} call{'s' if s['errors'] != 1 else ''} failed.</b> Failed calls are not priced.")
-    if s["slowest"] and s["slowest"].get("latency_ms", 0) >= 3000:
+    if s["slowest"] and s["slowest"]["latency_ms"] >= 3000:
         slow = s["slowest"]
         items.append(f"<b>The slowest call</b> took {_e(_secs(slow.get('latency_ms')))} ({_e(slow.get('model'))}).")
     if s["cache_hits"] and s["saved_usd"]:
@@ -337,7 +384,20 @@ def _seen(s):
     return items
 
 
-def build_html(events, sdk_version=None, demo=False, hide_names=False, rates_note=None):
+def _sources_panel(stats):
+    """Where an imported report's calls came from, and what was skipped, so every count can be traced to the files."""
+    rows = [f"<li><b>{_n(stats.total, 'call')}</b> read from {_n(len(stats.files), 'file')}: "
+            + ", ".join(f"{n:,} {_e(log_import.FORMAT_NAMES.get(k, k))}" for k, n in stats.calls.most_common()) + ".</li>"]
+    skipped = [(stats.not_model_calls, "OpenTelemetry spans that are not a model call (agent, tool and other spans)"),
+               (stats.duplicates, "duplicates of a call already read (same id)"),
+               (stats.unknown, "JSON records in none of the formats read here"),
+               (stats.unreadable, "lines that are not JSON records")]
+    rows += [f"<li>Skipped {n:,} {_e(why)}.</li>" for n, why in skipped if n]
+    rows += [f"<li>Could not read {_e(path)}: {_e(why)}.</li>" for path, why in stats.failed_files]
+    return "<h2>Read from your logs</h2><div class=panel><ul class=seen>" + "".join(rows) + "</ul></div>"
+
+
+def build_html(events, sdk_version=None, demo=False, hide_names=False, rates_note=None, import_stats=None):
     ev = _neutral_names(events) if hide_names else list(events)
     s = summarize(ev)
     now = datetime.datetime.now().strftime("%d %b %Y, %H:%M")
@@ -347,17 +407,25 @@ def build_html(events, sdk_version=None, demo=False, hide_names=False, rates_not
            f"<span class=when>{_e(now)}</span></div></header>"]
     if demo:
         out.append("<div class=sample>Sample report. These calls are made up to show you the layout. Run it on your own calls to see yours.</div>")
+    where = "Read from log files on one computer." if import_stats else "Captured on one computer."
     out.append(f"<main><h1>{_e(_headline(s))}</h1>"
-               "<p class=lead>Captured on one computer. Nothing was sent to SAVI, and no prompts or answers are in this file.</p>")
+               f"<p class=lead>{where} Nothing was sent to SAVI, and no prompts or answers are in this file.</p>")
 
-    cost_card = "-" if s["cost_usd"] is None else "~" + _money(s["cost_usd"])
+    # ~ marks an estimate from prices you entered; a total made only of costs recorded in the log has no ~.
+    mark = "" if s["priced_calls"] == s["log_priced_calls"] else "~"
+    cost_card = "-" if s["cost_usd"] is None else mark + _money(s["cost_usd"])
     cards = [("Calls", f"{s['calls']}"), ("Estimated cost", cost_card),
-             ("Tokens in / out", f"{s['tokens_in']:,} / {s['tokens_out']:,}"), ("Average response", _secs(s["avg_latency_ms"])),
-             ("Answered from cache", f"{s['cache_hits']}"), ("Calls with personal data", f"{s['pii_calls']}")]
+             ("Tokens in / out", f"{s['tokens_in']:,} / {s['tokens_out']:,}"), ("Average response", "-" if s["avg_latency_ms"] is None else _secs(s["avg_latency_ms"])),
+             ("Answered from cache", f"{s['cache_hits']}"), ("Calls with personal data", _pii_card(s))]
     out.append("<div class=cards>" + "".join(f"<div class=card><b>{_e(v)}</b><span>{_e(k)}</span></div>" for k, v in cards) + "</div>")
     out.append(f"<p class=note>{_e(_coverage(s))}"
-               + (" Costs marked ~ use prices entered by the person who ran this. They are estimates, not a bill." if s["cost_usd"] is not None else "")
+               + (" Costs marked ~ use prices entered by the person who ran this. They are estimates, not a bill."
+                  if s["cost_usd"] is not None and s["priced_calls"] > s["log_priced_calls"] else "")
+               + ("" if s["avg_latency_ms"] is None or s["timed_calls"] == s["billable_calls"] - s["cache_hits"] else
+                  f" Average response uses the {_n(s['timed_calls'], 'call')} whose logs record a time.")
                + "</p>")
+    if import_stats is not None:
+        out.append(_sources_panel(import_stats))
 
     by_model = OrderedDict()
     for e in ev:
@@ -375,13 +443,14 @@ def build_html(events, sdk_version=None, demo=False, hide_names=False, rates_not
 
     out.append("<h2>Every call</h2><div class='panel wrap'><table><thead><tr><th>Time<th>Provider<th>Model<th class=n>Tokens in<th class=n>Tokens out"
                "<th class=n>Response<th class=n>Cost<th>Result<th>Labels</thead><tbody>")
+    with_date = _spans_days(ev)
     for e in ev:
         badges = ["<span class='b FAIL'>failed " + _e(e.get("error_code")) + "</span>"] if e.get("is_error") else ["<span class='b OK'>ok</span>"]
         if e.get("is_cache_hit"):
             badges.append("<span class='b CACHE'>from cache</span>")
         if e.get("pii_flagged"):
-            badges.append("<span class='b PII'>personal data: " + _e(", ".join(f"{k} x{v}" for k, v in (e.get("pii_types") or {}).items())) + "</span>")
-        out.append(f"<tr><td data-label=Time>{_clock(e.get('timestamp_utc'))}<td data-label=Provider>{_e(e.get('provider'))}"
+            badges.append("<span class='b PII'>personal data: " + _e(_pii_text(e)) + "</span>")
+        out.append(f"<tr><td data-label=Time>{_clock(e.get('timestamp_utc'), with_date)}<td data-label=Provider>{_e(e.get('provider'))}"
                    f"<td data-label=Model>{_e(e.get('model'))}<td class=n data-label='Tokens in'>{e.get('tokens_in') or 0:,}"
                    f"<td class=n data-label='Tokens out'>{e.get('tokens_out') or 0:,}<td class=n data-label=Response>{_e(_secs(e.get('latency_ms')))}"
                    f"<td class=n data-label=Cost>{_e(_cost_text(e))}<td data-label=Result>{''.join(badges)}<td data-label=Labels>{_e(_tags(e))}")
@@ -399,7 +468,7 @@ def build_html(events, sdk_version=None, demo=False, hide_names=False, rates_not
                    f"</thead><tbody>{rows}</tbody></table></div><p class=note>The person who ran this report entered these prices{source}. "
                    "Check them against your provider's pricing page.</p>")
 
-    out.append("<div class=cta><h2>This is one run on one computer</h2>"
+    out.append(f"<div class=cta><h2>{'These are logs from one place' if import_stats else 'This is one run on one computer'}</h2>"
                "<p>With SAVI connected to your company, you also get history across runs, every team's AI use in one place, spend limits, "
                "rules you can try before you enforce them, and a record you can hand to an auditor.</p>"
                f"<a href='{_e(CONTACT_URL)}'>Book a demo</a></div>")
@@ -420,6 +489,46 @@ def save_report(path="savi-report.html", events=None, hide_names=None, demo=Fals
     with open(path, "w", encoding="utf-8") as f:
         f.write(build_html(ev, demo=demo, hide_names=hide, rates_note=note))
     return os.path.abspath(path)
+
+
+def import_logs(paths, pricing=None, save="savi-report.html", hide_names=False, quiet=False):
+    """Read AI calls from log files and write the same report a live run makes. Returns (report path or None, stats).
+
+    paths: files or folders. LiteLLM logs, OpenTelemetry OTLP/JSON traces, SAVI events and saved OpenAI or Anthropic
+        responses are read (see savi.log_import). Prompts and answers in them are never copied into the report.
+    pricing: your prices, as for start(). A call priced from your rates uses them; a LiteLLM call with no matching rate
+        uses the cost LiteLLM recorded, marked (log) in the report.
+    """
+    rates = local.active_pricing(local.load_pricing_file(os.fspath(pricing)) if isinstance(pricing, (str, os.PathLike))
+                                 else local._clean_rates(dict(pricing), "rates") if pricing else None)
+    calls, stats = log_import.read_logs(paths)
+    for c in calls:
+        if not local.apply_pricing(c, rates) and c.get("log_cost_usd") is not None and not c["is_error"]:
+            c["cost_usd"] = 0.0 if c["is_cache_hit"] else c["log_cost_usd"]
+            if c["is_cache_hit"] and c.get("log_saved_usd"):
+                c["cost_saved_usd"] = c["log_saved_usd"]
+            c["cost_source"] = "log"
+    if not quiet:
+        for c in calls:
+            print(format_event(c))
+    print(f"\n  Read {_n(stats.total, 'call')} from {_n(len(stats.files), 'file')}"
+          + "".join(f", skipped {n:,} {why}" for n, why in ((stats.not_model_calls, "spans that are not model calls"),
+                                                            (stats.duplicates, "duplicates"), (stats.unknown, "records in no known format"),
+                                                            (stats.unreadable, "lines that are not JSON")) if n))
+    for path, why in stats.failed_files:
+        print(f"  Could not read {path}: {why}")
+    if not calls:
+        print("  No AI calls found, so no report was written.")
+        return None, stats
+    print_summary(calls)
+    if not save:
+        return None, stats
+    note = os.fspath(pricing) if isinstance(pricing, (str, os.PathLike)) else ("rates passed in code" if pricing else None)
+    path = os.path.abspath(save)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(build_html(calls, hide_names=hide_names, rates_note=note, import_stats=stats))
+    print(f"\n  Report saved: {path}\n  Open that file in your browser. It is one file you can send to someone.")
+    return path, stats
 
 
 def demo_events():
@@ -464,15 +573,29 @@ def run_demo(out_path="savi-sample-report.html", hide_names=False):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="python -m savi.local_report", description="Try the SAVI local report with made-up calls. No API key needed.")
-    p.add_argument("--demo", action="store_true", help="run made-up calls and write a sample report")
-    p.add_argument("--out", default="savi-sample-report.html", help="where to write the sample report")
+    p = argparse.ArgumentParser(prog="python -m savi.local_report",
+                                description="The SAVI local report: try it with made-up calls, or read logs you already have. Nothing is sent anywhere.")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--demo", action="store_true", help="run made-up calls and write a sample report")
+    mode.add_argument("--import", dest="paths", nargs="+", metavar="PATH",
+                      help="read LiteLLM, OpenTelemetry (OTLP/JSON), SAVI or saved API-response logs: files or folders")
+    p.add_argument("--pricing", metavar="FILE", help='your prices as JSON, like {"gpt-4o-mini": [0.15, 0.60]} (USD per 1M tokens)')
+    p.add_argument("--out", help="where to write the report (default savi-report.html, or savi-sample-report.html for --demo)")
     p.add_argument("--hide-names", action="store_true", help="show neutral labels instead of workflow, agent and user names")
+    p.add_argument("--quiet", action="store_true", help="print only the summary, not one line per call")
     args = p.parse_args(argv)
+    if args.paths:
+        try:
+            path, _stats = import_logs(args.paths, pricing=args.pricing, save=args.out or "savi-report.html",
+                                       hide_names=args.hide_names, quiet=args.quiet)
+        except ValueError as exc:
+            print(f"  {exc}", file=sys.stderr)
+            return 2
+        return 0 if path else 1
     if not args.demo:
         p.print_help()
         return 0
-    run_demo(args.out, hide_names=args.hide_names)
+    run_demo(args.out or "savi-sample-report.html", hide_names=args.hide_names)
     return 0
 
 

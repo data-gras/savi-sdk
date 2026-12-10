@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.22.0
+
+### Added
+
+- `python -m savi.local_report --import PATH...` and `local_report.import_logs()`: build the local report from logs you already have. Reads LiteLLM logging payloads, OpenTelemetry OTLP/JSON traces (GenAI model-call spans only), SAVI events and saved OpenAI or Anthropic responses, as JSON lines, one object, a list, or gzipped. Each call is rebuilt from a fixed list of fields, so prompts, answers, error messages and keys in the log never reach the report. The report says how many records it read from each kind of log and how many it skipped, and why. Duplicates (same id) are counted once. New module `savi.log_import`.
+- `--pricing FILE` and `--quiet` on the command line.
+
+### Changed
+
+- Local report: a call with no recorded time is left out of the average response time, and the slowest-call note, instead of counting as 0 ms. Calls whose logs never checked for personal data show "not checked" rather than 0. Neither case occurs in a live run.
+- Local report: a total made only of costs recorded in a log has no `~`, the mark for an estimate from your prices.
+- `savi.local.apply_pricing()` is the one place a call is priced from your rates, used by live runs and imports.
+
 ## 0.21.0
 
 Changes since 0.16.0, the previous release on PyPI.

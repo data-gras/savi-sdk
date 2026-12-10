@@ -5,7 +5,7 @@ long_description = (Path(__file__).parent / "README.md").read_text(encoding="utf
 
 setup(
     name="savi-sdk",
-    version="0.21.0",
+    version="0.22.0",
     description="Lightweight observability SDK for LLM cost, latency, and PII",
     long_description=long_description,
     long_description_content_type="text/markdown",

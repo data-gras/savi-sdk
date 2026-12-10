@@ -132,19 +132,7 @@ class LocalEventEmitter:
     def emit(self, event: dict) -> None:
         # Content fields never reach a log line, even locally.
         event = strip_content(event)
-        if not event.get("is_error"):
-            pricing = active_pricing(self._local_pricing)
-            key = _find_key(pricing, event.get("model"))
-            if key is not None:
-                cost_usd = _cost_from_rates(event, pricing[key])
-                if event.get("is_cache_hit"):
-                    # The provider was never called, so this call cost nothing; show what it saved.
-                    event["cost_saved_usd"] = cost_usd
-                    cost_usd = 0.0
-                event["cost_usd"] = cost_usd
-                event["cost_estimated"] = True
-                event["cost_rate_key"] = key
-                event["cost_rates"] = list(pricing[key])
+        apply_pricing(event, active_pricing(self._local_pricing))
         for fn in list(_listeners):
             try:
                 fn(event)
@@ -152,6 +140,25 @@ class LocalEventEmitter:
                 _log.debug("savi.local: listener failed", exc_info=True)
         if _console:
             _log.info("[savi:local] %s", json.dumps(event, default=str))
+
+
+def apply_pricing(event: dict, pricing: dict) -> bool:
+    """Fill in cost_usd from your rates when one matches the model. Returns True if it did. Failed calls get no cost."""
+    if event.get("is_error"):
+        return False
+    key = _find_key(pricing, event.get("model"))
+    if key is None:
+        return False
+    cost_usd = _cost_from_rates(event, pricing[key])
+    if event.get("is_cache_hit"):
+        # The provider was never called, so this call cost nothing; show what it saved.
+        event["cost_saved_usd"] = cost_usd
+        cost_usd = 0.0
+    event["cost_usd"] = cost_usd
+    event["cost_estimated"] = True
+    event["cost_rate_key"] = key
+    event["cost_rates"] = list(pricing[key])
+    return True
 
 
 def _find_key(local_pricing: dict, model: "str | None"):
