@@ -222,3 +222,19 @@ def test_the_demo_command_without_a_flag_shows_help_and_writes_nothing(tmp_path,
     monkeypatch.chdir(tmp_path)
     assert local_report.main([]) == 0
     assert not list(tmp_path.iterdir()) and "--demo" in capsys.readouterr().out
+
+
+def test_report_embeds_the_website_fonts_so_it_works_offline():
+    page = local_report.build_html([])
+    assert "@font-face" in page
+    assert "font-family:\"Plus Jakarta Sans\"" in page
+    assert "fonts.googleapis.com" not in page
+
+
+def test_the_embedded_fonts_carry_their_licence_notice():
+    from pathlib import Path
+    import savi._fonts
+    head = Path(savi._fonts.__file__).read_text(encoding="utf-8")[:6000]
+    assert "The Inter Project Authors" in head
+    assert "The Plus Jakarta Sans Project Authors" in head
+    assert "SIL OPEN FONT LICENSE Version 1.1" in head
