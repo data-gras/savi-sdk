@@ -130,7 +130,8 @@ def test_a_completed_anthropic_stream_reports_input_output_cache_and_stop_reason
     assert got == events and len(sink.events) == 1
     e = sink.events[0]
     assert (e["provider"], e["tokens_in"], e["tokens_out"], e["tokens_cached"], e["finish_reason"]) == \
-           ("anthropic", 20, 33, 5, "end_turn")
+           ("anthropic", 25, 33, 5, "end_turn")  # 20 uncached + 5 cache-read: Anthropic's input_tokens excludes reads
+    assert "tokens_cache_write" in e  # its absence would make the backend add the reads back again
     assert TEXT not in str(e)
 
 

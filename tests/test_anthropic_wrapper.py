@@ -35,7 +35,7 @@ def test_emits_event_on_message_create(client, mock_collector):
     mock_collector.emit.assert_called_once()
     event = mock_collector.emit.call_args[0][0]
     assert event["provider"]      == "anthropic"
-    assert event["tokens_in"]     == 200
+    assert event["tokens_in"]     == 250   # 200 uncached + 50 cache-read: input_tokens excludes the reads
     assert event["tokens_out"]    == 80
     assert event["tokens_cached"] == 50
     assert event["tenant_id"]     == "ten_test"
@@ -220,7 +220,7 @@ def _mock_message(model="claude-sonnet-4-6"):
 def test_cache_hit_avoids_second_provider_call(mock_collector):
     client = SaviAnthropic(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(client._inner.messages, "create", return_value=_mock_message()) as mock_create:
         r1 = client.messages.create(model="claude-sonnet-4-6", messages=[{"role": "user", "content": "same"}], max_tokens=256)
@@ -237,7 +237,7 @@ def test_cache_does_not_collide_across_different_models(mock_collector):
     # cached response just because the fingerprint used to ignore model.
     client = SaviAnthropic(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(client._inner.messages, "create", return_value=_mock_message()) as mock_create:
         client.messages.create(model="claude-sonnet-4-6", messages=[{"role": "user", "content": "same"}], max_tokens=256)
@@ -248,7 +248,7 @@ def test_cache_does_not_collide_across_different_models(mock_collector):
 def test_cache_does_not_collide_across_different_max_tokens(mock_collector):
     client = SaviAnthropic(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(client._inner.messages, "create", return_value=_mock_message()) as mock_create:
         client.messages.create(model="claude-sonnet-4-6", messages=[{"role": "user", "content": "same"}], max_tokens=100)
@@ -262,7 +262,7 @@ def test_cache_does_not_collide_across_different_system_prompts(mock_collector):
     # otherwise be invisible to the cache key entirely.
     client = SaviAnthropic(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(client._inner.messages, "create", return_value=_mock_message()) as mock_create:
         client.messages.create(
@@ -295,7 +295,7 @@ def test_cache_never_replays_pii_flagged_prompts(mock_collector):
     )
     client = SaviAnthropic(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     client.messages._masker = masker
     with patch.object(client._inner.messages, "create", return_value=_mock_message()) as mock_create:
@@ -308,7 +308,7 @@ def test_cache_never_replays_pii_flagged_prompts(mock_collector):
 async def test_async_cache_hit_avoids_second_provider_call(mock_collector):
     client = SaviAsyncAnthropic(
         api_key="k", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(
         client._inner.messages, "create", new=AsyncMock(return_value=_mock_message()),
@@ -493,7 +493,7 @@ async def test_async_emits_event_on_message_create(async_client, mock_collector)
     mock_collector.emit.assert_called_once()
     event = mock_collector.emit.call_args[0][0]
     assert event["provider"]      == "anthropic"
-    assert event["tokens_in"]     == 200
+    assert event["tokens_in"]     == 250   # 200 uncached + 50 cache-read: input_tokens excludes the reads
     assert event["tokens_out"]    == 80
     assert event["tokens_cached"] == 50
     assert event["tenant_id"]     == "ten_test"
@@ -549,3 +549,51 @@ def test_async_client_raises_clear_error_when_anthropic_async_unavailable(mock_c
                 api_key="k", savi_key="sk_test", tenant_id="ten_test",
                 _collector=mock_collector,
             )
+
+
+# ── Cache reads and writes are part of the input (13 Nov 2026) ─────────────
+# Anthropic's input_tokens excludes both; the SDK used to send it alone, so the
+# backend's (tokens_in - tokens_cached) priced real input at 0 and writes were lost.
+
+def test_cache_reads_and_writes_are_added_back_into_tokens_in(client, mock_collector):
+    r = MagicMock()
+    r.usage.input_tokens = 200
+    r.usage.output_tokens = 80
+    r.usage.cache_read_input_tokens = 8000
+    r.usage.cache_creation_input_tokens = 1500
+    r.model = "claude-sonnet-4-6"
+    with patch.object(client._inner.messages, "create", return_value=r):
+        client.messages.create(model="claude-sonnet-4-6", messages=[{"role": "user", "content": "x"}], max_tokens=10)
+    e = mock_collector.emit.call_args[0][0]
+    assert (e["tokens_in"], e["tokens_cached"], e["tokens_cache_write"]) == (9700, 8000, 1500)
+    # what the backend prices at the full input rate: the 200 uncached plus the 1,500 written
+    assert e["tokens_in"] - e["tokens_cached"] == 1700
+    assert e["total_tokens"] == 9780
+
+
+def test_missing_cache_fields_count_as_zero(client, mock_collector):
+    r = MagicMock()
+    r.usage.input_tokens = 120
+    r.usage.output_tokens = 30
+    r.usage.cache_read_input_tokens = None
+    r.usage.cache_creation_input_tokens = None
+    r.model = "claude-sonnet-4-6"
+    with patch.object(client._inner.messages, "create", return_value=r):
+        client.messages.create(model="claude-sonnet-4-6", messages=[{"role": "user", "content": "x"}], max_tokens=10)
+    e = mock_collector.emit.call_args[0][0]
+    assert (e["tokens_in"], e["tokens_cached"], e["tokens_cache_write"]) == (120, 0, 0)
+
+
+
+def test_every_anthropic_event_carries_tokens_cache_write(client, mock_collector):
+    # The backend treats an Anthropic event without tokens_cache_write as the older SDK and adds the cache reads back
+    # into tokens_in, so a path that forgot it would count the reads twice.
+    r = MagicMock()
+    r.usage.input_tokens = 10
+    r.usage.output_tokens = 5
+    r.usage.cache_read_input_tokens = 0
+    r.usage.cache_creation_input_tokens = 0
+    r.model = "claude-sonnet-4-6"
+    with patch.object(client._inner.messages, "create", return_value=r):
+        client.messages.create(model="claude-sonnet-4-6", messages=[{"role": "user", "content": "x"}], max_tokens=10)
+    assert "tokens_cache_write" in mock_collector.emit.call_args[0][0]

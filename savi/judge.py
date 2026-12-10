@@ -17,7 +17,8 @@ into automated decisions; this module doesn't verify judging quality.
 """
 import json
 import logging
-from typing import Literal, Optional
+import random
+from typing import Literal, NamedTuple, Optional
 
 import httpx
 
@@ -158,3 +159,126 @@ class OutcomeExplainer:
             f"Unsupported byo_cloud provider {provider!r}, supported today: "
             "'openai', 'anthropic'. Open an issue if you need another provider."
         )
+
+
+# ── Rubric evaluators (opt-in, customer-side) ────────────────────────────────
+#
+# Same privacy model as OutcomeExplainer: the judge runs on the customer's own
+# side and only a score, the rubric name and a short label are meant to leave
+# it. Unlike explain(), evaluate() never returns the judge's free text, because
+# that text can quote the prompt or response.
+
+# rubric -> (question put to the judge, allowed labels worst to best)
+RUBRICS: "dict[str, tuple[str, tuple[str, ...]]]" = {
+    "groundedness": (
+        "Is every factual claim in the response supported by the context provided? "
+        "Claims that are not in the context count against it, even if they happen to be true.",
+        ("ungrounded", "partially_grounded", "grounded"),
+    ),
+    "relevance": (
+        "Does the response address what the prompt actually asked?",
+        ("irrelevant", "partially_relevant", "relevant"),
+    ),
+    "pass_fail": (
+        "Would a careful reviewer accept this response as correct and usable as it stands?",
+        ("fail", "pass"),
+    ),
+}
+
+_RUBRIC_PROMPT_TEMPLATE = """You are grading an AI assistant's response against one rubric.
+
+Rubric ({rubric}): {question}
+
+Prompt given to the assistant:
+{prompt}
+{context_block}
+Assistant's response:
+{response}
+
+Respond with ONLY a JSON object of the exact shape {{"score": <int 0-5>, "label": "<one of: {labels}>"}}. 0 is the worst outcome for this rubric and 5 the best. No other text, no code fence."""
+
+
+class RubricResult(NamedTuple):
+    rubric: str
+    score: int
+    label: "str | None"
+
+
+def _parse_rubric_reply(text: str, labels: "tuple[str, ...]") -> "tuple[int | None, str | None]":
+    """(score, label), or (None, None) on anything unusable. A label outside the
+    rubric's set is dropped but the score is kept."""
+    try:
+        obj = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        score = int(obj["score"])
+        if not 0 <= score <= 5:
+            return None, None
+        label = str(obj.get("label", "")).strip().lower()
+        return score, (label if label in labels else None)
+    except Exception:
+        return None, None
+
+
+class RubricEvaluator(OutcomeExplainer):
+    """Scores a response against a named rubric with a customer-chosen judge.
+
+    SAVI does not grade answers itself and does not verify how well any judge
+    model agrees with a human; measure that on your own labelled examples
+    before using a score to gate anything.
+    """
+
+    def evaluate(
+        self,
+        rubric: str,
+        prompt: str,
+        response: str,
+        backend: Literal["local", "byo_cloud"],
+        model: str,
+        context: Optional[str] = None,
+        provider: Optional[str] = None,
+        api_key: Optional[str] = None,
+        ollama_url: str = _DEFAULT_OLLAMA_URL,
+        **provider_kwargs,
+    ) -> "Optional[RubricResult]":
+        """Returns a RubricResult, or None on any failure (never raises)."""
+        try:
+            if rubric not in RUBRICS:
+                return None
+            question, labels = RUBRICS[rubric]
+            if rubric == "groundedness" and not context:
+                return None  # nothing to be grounded in, so no honest score
+            context_block = f"\nContext the assistant was given:\n{context}\n" if context else ""
+            judge_prompt = _RUBRIC_PROMPT_TEMPLATE.format(
+                rubric=rubric, question=question, prompt=prompt, response=response,
+                context_block=context_block, labels=", ".join(labels),
+            )
+            if backend == "local":
+                reply = self._call_local(judge_prompt, model, ollama_url)
+            elif backend == "byo_cloud":
+                reply = self._call_byo_cloud(judge_prompt, model, provider, api_key, **provider_kwargs)
+            else:
+                return None
+            score, label = _parse_rubric_reply(reply, labels)
+            return None if score is None else RubricResult(rubric, score, label)
+        except Exception as exc:
+            _log.debug("savi.judge: evaluate() failed - %s: %s", type(exc).__name__, exc)
+            return None
+
+
+class SampledEvaluator:
+    """Runs a RubricEvaluator on a fraction of calls. Default rate is 0: nothing
+    is judged (and no judge cost is incurred) until a rate is set explicitly.
+
+    Suggested starting point is 0.05, since judge calls cost tokens themselves.
+    """
+
+    def __init__(self, evaluator: RubricEvaluator, sample_rate: float = 0.0, rng=None):
+        if not 0.0 <= sample_rate <= 1.0:
+            raise ValueError("sample_rate must be between 0 and 1")
+        self._evaluator = evaluator
+        self._rate = sample_rate
+        self._rng = rng or random.random
+
+    def evaluate(self, *args, **kwargs) -> "Optional[RubricResult]":
+        if self._rate <= 0.0 or self._rng() >= self._rate:
+            return None
+        return self._evaluator.evaluate(*args, **kwargs)

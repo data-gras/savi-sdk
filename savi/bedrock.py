@@ -4,9 +4,11 @@ import time
 import uuid
 from datetime import datetime, timezone
 from savi.context import attribution_fields
+from savi import usage as _usage
 from savi.local import resolve_emitter
 from savi.pii import fingerprint
 from savi.cache import ResponseCache
+from savi.content import ContentCapture, resolve_capture, BedrockContentMixin
 
 _log = logging.getLogger(__name__)
 
@@ -70,7 +72,7 @@ def _mask_converse_messages(masker, messages: list) -> tuple[list, bool, "dict |
     return masked_messages, pii_flagged, (all_counts if all_counts else None)
 
 
-class SaviBedrockRuntime:
+class SaviBedrockRuntime(BedrockContentMixin):
     """Drop-in observability wrapper for boto3 bedrock-runtime.converse().
 
     Uses the Converse API (not InvokeModel), unified token schema across all
@@ -101,10 +103,12 @@ class SaviBedrockRuntime:
         pii_exclude_entities: "list | None" = None,
         workload_type: "str | None" = None,
         enable_cache: bool = False,
+        cache_scope: str = "user",
         cache_ttl_seconds: float = 300.0,
         cache_max_size: int = 1000,
         local_mode: bool = False,
         local_pricing: "dict[str, tuple[float, float]] | None" = None,
+        capture_content: "bool | ContentCapture" = False,
         _collector=None,
         _client=None,
         **boto3_kwargs,
@@ -124,18 +128,20 @@ class SaviBedrockRuntime:
             batch_size, flush_interval_secs, local_pricing,
         )
         self._masker = _build_masker(mask_pii, pii_entities, pii_exclude_entities)
-        self._cache  = ResponseCache(cache_ttl_seconds, cache_max_size) if enable_cache else None
+        self._cache  = ResponseCache(cache_ttl_seconds, cache_max_size, cache_scope) if enable_cache else None
+        self._content = resolve_capture(capture_content)
 
     def converse(self, model_id: str, messages: list, **kwargs) -> dict:
         """Wrap bedrock-runtime converse(). Provider always receives original messages."""
         fp, pii_flagged, pii_types = self._fingerprint_and_mask(model_id, messages, **kwargs)
+        ck = (model_id, messages, kwargs)  # exact cache key input: the raw request, see savi/cache.py
         cacheable = self._cache is not None
 
         if cacheable:
-            cached = self._cache.get(fp, pii_flagged)
+            cached = self._cache.get(ck, pii_flagged)
             if cached is not None:
                 try:
-                    self._collector.emit(self._build_payload(
+                    self._emit_with_content(messages, kwargs.get("system"), cached, self._build_payload(
                         model_id, cached, 0, fp, pii_flagged, pii_types, is_cache_hit=True,
                     ))
                 except Exception:
@@ -147,10 +153,10 @@ class SaviBedrockRuntime:
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         if cacheable:
-            self._cache.set(fp, pii_flagged, response)
+            self._cache.set(ck, pii_flagged, response)
 
         try:
-            self._collector.emit(self._build_payload(
+            self._emit_with_content(messages, kwargs.get("system"), response, self._build_payload(
                         model_id, response, latency_ms, fp, pii_flagged, pii_types))
         except Exception:
             _log.debug("savi.bedrock: emit failed", exc_info=True)
@@ -179,13 +185,14 @@ class SaviBedrockRuntime:
         SaviVertexAI.generate_content_async)."""
         import asyncio
         fp, pii_flagged, pii_types = self._fingerprint_and_mask(model_id, messages, **kwargs)
+        ck = (model_id, messages, kwargs)  # exact cache key input: the raw request, see savi/cache.py
         cacheable = self._cache is not None
 
         if cacheable:
-            cached = self._cache.get(fp, pii_flagged)
+            cached = self._cache.get(ck, pii_flagged)
             if cached is not None:
                 try:
-                    self._collector.emit(self._build_payload(
+                    self._emit_with_content(messages, kwargs.get("system"), cached, self._build_payload(
                         model_id, cached, 0, fp, pii_flagged, pii_types, is_cache_hit=True,
                     ))
                 except Exception:
@@ -200,18 +207,18 @@ class SaviBedrockRuntime:
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         if cacheable:
-            self._cache.set(fp, pii_flagged, response)
+            self._cache.set(ck, pii_flagged, response)
 
         try:
-            self._collector.emit(self._build_payload(
+            self._emit_with_content(messages, kwargs.get("system"), response, self._build_payload(
                         model_id, response, latency_ms, fp, pii_flagged, pii_types))
         except Exception:
             _log.debug("savi.bedrock: emit failed", exc_info=True)
         return response
 
     def _fingerprint_and_mask(self, model_id: str, messages: list, **kwargs):
-        # model_id + kwargs (inferenceConfig, toolConfig, etc.) are in the
-        # cache key too, not just message content.
+        # Similarity fingerprint for the event (grouping similar prompts). The response cache does not use it: it keys
+        # on an exact hash of the raw request (savi/cache.py).
         if self._masker is not None:
             masked_msgs, pii_flagged, pii_types = _mask_converse_messages(self._masker, messages)
             # Bedrock's `system` is a separate top-level kwarg, same content-
@@ -241,9 +248,11 @@ class SaviBedrockRuntime:
             "team_id":         self._team,
             "provider":        "bedrock",
             "model":           model_id,
-            "tokens_in":       usage.get("inputTokens", 0),
+            # savi/usage.py decides from totalTokens whether inputTokens left out the cache tokens.
+            "tokens_in":       _usage.bedrock(usage).tokens_in,
             "tokens_out":      usage.get("outputTokens", 0),
-            "tokens_cached":   usage.get("cacheReadInputTokens", 0),
+            "tokens_cached":   _usage.bedrock(usage).tokens_cached,
+            "tokens_cache_write": _usage.bedrock(usage).tokens_cache_write,
             "total_tokens":    usage.get("totalTokens", 0),
             "latency_ms":      latency_ms,
             "finish_reason":   finish_reason,

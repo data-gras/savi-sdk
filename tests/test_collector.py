@@ -253,3 +253,29 @@ def test_constructing_emitter_registers_an_atexit_callback():
     args = mock_register.call_args.args
     assert args[0] is __import__("savi.collector", fromlist=["_atexit_flush"])._atexit_flush
     assert args[1]() is emitter  # registered against a weakref, not emitter itself
+
+
+def test_rejected_events_in_a_200_are_logged_not_resent(caplog):
+    # 13 Nov 2026: the backend stores the valid events of a batch and lists the invalid ones.
+    import logging
+    from unittest.mock import MagicMock
+    from savi.collector import AsyncEventEmitter as EventCollector
+    c = EventCollector.__new__(EventCollector)
+    resp = MagicMock()
+    resp.json.return_value = {"status": "success", "events_accepted": 1, "events_rejected": 1,
+                              "rejected": [{"index": 1, "event_id": "evt_bad", "reason": "tokens_in: too large"}]}
+    with caplog.at_level(logging.WARNING, logger="savi.collector"):
+        c._log_rejected(resp)
+    assert "evt_bad" in caplog.text and "tokens_in: too large" in caplog.text
+
+
+def test_a_200_without_rejections_logs_nothing(caplog):
+    import logging
+    from unittest.mock import MagicMock
+    from savi.collector import AsyncEventEmitter as EventCollector
+    c = EventCollector.__new__(EventCollector)
+    resp = MagicMock()
+    resp.json.return_value = {"status": "success", "events_accepted": 2}
+    with caplog.at_level(logging.WARNING, logger="savi.collector"):
+        c._log_rejected(resp)
+    assert caplog.text == ""

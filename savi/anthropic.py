@@ -6,9 +6,12 @@ from datetime import datetime, timezone
 from anthropic import Anthropic as _Anthropic
 from anthropic.types import Message
 from savi.context import attribution_fields
+from savi.precheck import PolicyPrecheck, aguard, guard, masked_reporter, resolve_precheck
 from savi.local import resolve_emitter
 from savi.pii import fingerprint
 from savi.cache import ResponseCache
+from savi import usage as _usage
+from savi.content import ContentCapture, resolve_capture, AnthropicContentMixin
 
 try:
     from anthropic import AsyncAnthropic as _AsyncAnthropic
@@ -67,10 +70,16 @@ class SaviAnthropic:
                  timeout: "float | None" = None,
                  max_retries: "int | None" = None,
                  enable_cache: bool = False,
+                 cache_scope: str = "user",
                  cache_ttl_seconds: float = 300.0,
                  cache_max_size: int = 1000,
                  local_mode: bool = False,
                  local_pricing: "dict[str, tuple[float, float]] | None" = None,
+                 capture_content: "bool | ContentCapture" = False,
+                 # True checks SAVI's policies and caps before each call and raises SaviPolicyBlocked on a block.
+                 precheck: "bool | PolicyPrecheck | None" = None,
+                 # True sends the provider the prompt with personal data masked, so a rule that allows masked data lets it through.
+                 send_masked: bool = False,
                  _collector=None):
         self._inner     = _Anthropic(**_client_kwargs(api_key, timeout, max_retries))
         self._tenant_id = tenant_id
@@ -80,13 +89,17 @@ class SaviAnthropic:
             batch_size, flush_interval_secs, local_pricing,
         )
         masker = _build_masker(mask_pii, pii_entities, pii_exclude_entities)
-        cache  = ResponseCache(cache_ttl_seconds, cache_max_size) if enable_cache else None
+        emit   = masked_reporter(self._collector.emit, send_masked, masker)
+        cache  = ResponseCache(cache_ttl_seconds, cache_max_size, cache_scope) if enable_cache else None
         # Prevent auto_instrument from wrapping this client a second time.
         self._inner.messages._savi_instrumented = True
-        self.messages = _MessagesProxy(self._inner, self._collector.emit, tenant_id, team_id, masker, workload_type, cache)
+        self.messages = _MessagesProxy(self._inner, emit, tenant_id, team_id, masker, workload_type, cache)
+        self.messages._content = resolve_capture(capture_content)
+        self.messages._precheck = resolve_precheck(precheck, savi_key, team_id, endpoint)
+        self.messages._send_masked = send_masked
 
 
-class _MessagesProxy:
+class _MessagesProxy(AnthropicContentMixin):
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
         self._inner        = inner
         self._emit         = emit_fn
@@ -98,17 +111,20 @@ class _MessagesProxy:
 
     def create(self, model: str, messages: list, max_tokens: int, **kwargs) -> Message:
         masked_msgs, pii_flagged, pii_types = _mask(self._masker, messages)
+        sent = getattr(self, "_send_masked", False)
+        guard(getattr(self, "_precheck", None), "anthropic", model, pii_types, sent and pii_flagged)
         pii_flagged, pii_types = _merge_pii(
             pii_flagged, pii_types, _scan_system_for_pii(self._masker, kwargs.get("system"))
         )
-        fp = _cache_key(masked_msgs, model, max_tokens, kwargs)
+        fp = _prompt_fingerprint(masked_msgs, model, max_tokens, kwargs)
+        ck = (model, messages, max_tokens, kwargs)  # exact cache key input: the raw request, see savi/cache.py
         cacheable = self._cache is not None and not kwargs.get("stream")
 
         if cacheable:
-            cached = self._cache.get(fp, pii_flagged)
+            cached = self._cache.get(ck, pii_flagged)
             if cached is not None:
                 try:
-                    self._emit(_build_payload(
+                    self._emit_with_content(messages, kwargs.get("system"), cached, _build_payload(
                         self._tenant, self._team, cached, 0,
                         fp, pii_flagged, pii_types, self._workload_type,
                         is_cache_hit=True,
@@ -119,7 +135,7 @@ class _MessagesProxy:
 
         t0         = time.monotonic()
         response   = self._inner.messages.create(
-            model=model, messages=messages, max_tokens=max_tokens, **kwargs
+            model=model, messages=masked_msgs if sent else messages, max_tokens=max_tokens, **kwargs
         )
         if kwargs.get("stream"):
             # One event when the stream ends, fails or is closed (savi/streaming.py).
@@ -128,10 +144,10 @@ class _MessagesProxy:
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         if cacheable:
-            self._cache.set(fp, pii_flagged, response)
+            self._cache.set(ck, pii_flagged, response)
 
         try:
-            self._emit(_build_payload(
+            self._emit_with_content(messages, kwargs.get("system"), response, _build_payload(
                 self._tenant, self._team, response, latency_ms,
                 fp, pii_flagged, pii_types, self._workload_type,
             ))
@@ -158,9 +174,9 @@ def _mask(masker, messages: list):
     return messages, False, None
 
 
-def _cache_key(masked_msgs, model: str, max_tokens: int, kwargs: dict) -> str:
-    # kwargs is part of the key too: Anthropic's `system` prompt (and tools,
-    # temperature, etc.) lives there, not in `messages`.
+def _prompt_fingerprint(masked_msgs, model: str, max_tokens: int, kwargs: dict) -> str:
+    # Similarity fingerprint sent with the event to group similar prompts (loop detection, clustering). Not the cache
+    # key: the response cache uses an exact hash of the raw request (savi/cache.py).
     return fingerprint((masked_msgs, model, max_tokens, kwargs))
 
 
@@ -211,12 +227,9 @@ def _build_payload(tenant_id, team_id, response, latency_ms, fp, pii_flagged, pi
         "team_id":         team_id,
         "provider":        "anthropic",
         "model":           response.model,
-        # Cache hits report the original call's real token counts, not zero.
-        # cost_usd downstream is the cost the hit avoided.
-        "tokens_in":       response.usage.input_tokens,
-        "tokens_out":      response.usage.output_tokens,
-        "tokens_cached":   getattr(response.usage, "cache_read_input_tokens", 0),
-        "total_tokens":    response.usage.input_tokens + response.usage.output_tokens,
+        # A local-cache hit sends the original call's tokens; the backend stores them apart and bills the hit 0.
+        # Anthropic's input_tokens leaves out cache reads and writes; savi/usage.py adds them back.
+        **_usage_fields(_usage.anthropic(response.usage), response.usage.output_tokens),
         "latency_ms":      latency_ms,
         "finish_reason":   finish_reason,
         "timestamp_utc":   datetime.now(timezone.utc).isoformat(),
@@ -254,10 +267,16 @@ class SaviAsyncAnthropic:
                  timeout: "float | None" = None,
                  max_retries: "int | None" = None,
                  enable_cache: bool = False,
+                 cache_scope: str = "user",
                  cache_ttl_seconds: float = 300.0,
                  cache_max_size: int = 1000,
                  local_mode: bool = False,
                  local_pricing: "dict[str, tuple[float, float]] | None" = None,
+                 capture_content: "bool | ContentCapture" = False,
+                 # True checks SAVI's policies and caps before each call and raises SaviPolicyBlocked on a block.
+                 precheck: "bool | PolicyPrecheck | None" = None,
+                 # True sends the provider the prompt with personal data masked, so a rule that allows masked data lets it through.
+                 send_masked: bool = False,
                  _collector=None):
         if _AsyncAnthropic is None:
             raise ImportError("anthropic>=0.40 with AsyncAnthropic support is required for SaviAsyncAnthropic")
@@ -269,13 +288,17 @@ class SaviAsyncAnthropic:
             batch_size, flush_interval_secs, local_pricing,
         )
         masker = _build_masker(mask_pii, pii_entities, pii_exclude_entities)
-        cache  = ResponseCache(cache_ttl_seconds, cache_max_size) if enable_cache else None
+        emit   = masked_reporter(self._collector.emit, send_masked, masker)
+        cache  = ResponseCache(cache_ttl_seconds, cache_max_size, cache_scope) if enable_cache else None
         # Prevent auto_instrument from wrapping this client a second time.
         self._inner.messages._savi_instrumented = True
-        self.messages = _AsyncMessagesProxy(self._inner, self._collector.emit, tenant_id, team_id, masker, workload_type, cache)
+        self.messages = _AsyncMessagesProxy(self._inner, emit, tenant_id, team_id, masker, workload_type, cache)
+        self.messages._content = resolve_capture(capture_content)
+        self.messages._precheck = resolve_precheck(precheck, savi_key, team_id, endpoint)
+        self.messages._send_masked = send_masked
 
 
-class _AsyncMessagesProxy:
+class _AsyncMessagesProxy(AnthropicContentMixin):
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
         self._inner        = inner
         self._emit         = emit_fn
@@ -287,17 +310,20 @@ class _AsyncMessagesProxy:
 
     async def create(self, model: str, messages: list, max_tokens: int, **kwargs) -> Message:
         masked_msgs, pii_flagged, pii_types = _mask(self._masker, messages)
+        sent = getattr(self, "_send_masked", False)
+        await aguard(getattr(self, "_precheck", None), "anthropic", model, pii_types, sent and pii_flagged)
         pii_flagged, pii_types = _merge_pii(
             pii_flagged, pii_types, _scan_system_for_pii(self._masker, kwargs.get("system"))
         )
-        fp = _cache_key(masked_msgs, model, max_tokens, kwargs)
+        fp = _prompt_fingerprint(masked_msgs, model, max_tokens, kwargs)
+        ck = (model, messages, max_tokens, kwargs)  # exact cache key input: the raw request, see savi/cache.py
         cacheable = self._cache is not None and not kwargs.get("stream")
 
         if cacheable:
-            cached = self._cache.get(fp, pii_flagged)
+            cached = self._cache.get(ck, pii_flagged)
             if cached is not None:
                 try:
-                    self._emit(_build_payload(
+                    self._emit_with_content(messages, kwargs.get("system"), cached, _build_payload(
                         self._tenant, self._team, cached, 0,
                         fp, pii_flagged, pii_types, self._workload_type,
                         is_cache_hit=True,
@@ -308,7 +334,7 @@ class _AsyncMessagesProxy:
 
         t0         = time.monotonic()
         response   = await self._inner.messages.create(
-            model=model, messages=messages, max_tokens=max_tokens, **kwargs
+            model=model, messages=masked_msgs if sent else messages, max_tokens=max_tokens, **kwargs
         )
         if kwargs.get("stream"):
             # One event when the stream ends, fails or is closed (savi/streaming.py).
@@ -317,15 +343,21 @@ class _AsyncMessagesProxy:
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         if cacheable:
-            self._cache.set(fp, pii_flagged, response)
+            self._cache.set(ck, pii_flagged, response)
 
         # emit() is synchronous (a plain buffer append), so it's called
         # directly here rather than awaited.
         try:
-            self._emit(_build_payload(
+            self._emit_with_content(messages, kwargs.get("system"), response, _build_payload(
                 self._tenant, self._team, response, latency_ms,
                 fp, pii_flagged, pii_types, self._workload_type,
             ))
         except Exception:
             _log.debug("savi.anthropic: emit failed", exc_info=True)
         return response
+
+
+def _usage_fields(u, tokens_out) -> dict:
+    return {"tokens_in": u.tokens_in, "tokens_out": tokens_out, "tokens_cached": u.tokens_cached,
+            "tokens_cache_write": u.tokens_cache_write, "tokens_cache_write_1h": u.tokens_cache_write_1h,
+            "total_tokens": u.tokens_in + (tokens_out or 0)}

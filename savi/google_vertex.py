@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from savi.pii import fingerprint
 from savi.cache import ResponseCache
+from savi.content import ContentCapture, resolve_capture, VertexContentMixin
 
 _log = logging.getLogger(__name__)
 
@@ -57,10 +58,12 @@ class SaviVertexAI:
         pii_exclude_entities: "list | None" = None,
         workload_type: "str | None" = None,
         enable_cache: bool = False,
+        cache_scope: str = "user",
         cache_ttl_seconds: float = 300.0,
         cache_max_size: int = 1000,
         local_mode: bool = False,
         local_pricing: "dict[str, tuple[float, float]] | None" = None,
+        capture_content: "bool | ContentCapture" = False,
         _collector=None,
     ):
         import vertexai
@@ -76,7 +79,8 @@ class SaviVertexAI:
             batch_size, flush_interval_secs, local_pricing,
         )
         self._masker = _build_masker(mask_pii, pii_entities, pii_exclude_entities)
-        self._cache  = ResponseCache(cache_ttl_seconds, cache_max_size) if enable_cache else None
+        self._cache  = ResponseCache(cache_ttl_seconds, cache_max_size, cache_scope) if enable_cache else None
+        self._content = resolve_capture(capture_content)
 
     def GenerativeModel(self, model_name: str) -> "_WrappedModel":
         import vertexai.generative_models as _vg
@@ -84,10 +88,11 @@ class SaviVertexAI:
         wrapped = _WrappedModel(inner, model_name, self._collector.emit,
                                 self._tenant_id, self._team_id, self._masker,
                                 self._workload_type, self._cache)
+        wrapped._content = self._content
         return wrapped
 
 
-class _WrappedModel:
+class _WrappedModel(VertexContentMixin):
     def __init__(self, inner, model_name: str, emit_fn, tenant_id: str, team_id: str, masker,
                  workload_type=None, cache=None):
         self._inner        = inner
@@ -100,9 +105,8 @@ class _WrappedModel:
         self._cache         = cache
 
     def generate_content(self, contents, **kwargs) -> object:
-        # Mask string prompts; complex Content objects are fingerprinted
-        # but not masked. model doesn't need to be in the cache key (it's
-        # fixed per wrapped instance), but kwargs does.
+        # Mask string prompts; complex Content objects are fingerprinted but not masked. The fingerprint groups similar
+        # prompts in telemetry; the response cache keys on an exact hash of the raw request (savi/cache.py).
         if self._masker is not None and isinstance(contents, str):
             masked_text, counts = self._masker.mask(contents)
             pii_flagged = bool(counts)
@@ -115,10 +119,10 @@ class _WrappedModel:
 
         cacheable = self._cache is not None and not kwargs.get("stream")
         if cacheable:
-            cached = self._cache.get(fp, pii_flagged)
+            cached = self._cache.get((self._model_name, contents, kwargs), pii_flagged)
             if cached is not None:
                 try:
-                    self._emit(self._build_payload(cached, 0, fp, pii_flagged, pii_types, is_cache_hit=True))
+                    self._emit_with_content(contents, cached, self._build_payload(cached, 0, fp, pii_flagged, pii_types, is_cache_hit=True))
                 except Exception:
                     _log.debug("savi.google_vertex: emit failed", exc_info=True)
                 return cached
@@ -135,10 +139,10 @@ class _WrappedModel:
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         if cacheable:
-            self._cache.set(fp, pii_flagged, response)
+            self._cache.set((self._model_name, contents, kwargs), pii_flagged, response)
 
         try:
-            self._emit(self._build_payload(response, latency_ms, fp, pii_flagged, pii_types))
+            self._emit_with_content(contents, response, self._build_payload(response, latency_ms, fp, pii_flagged, pii_types))
         except Exception:
             _log.debug("savi.google_vertex: emit failed", exc_info=True)
         return response
@@ -198,7 +202,12 @@ class _WrappedModel:
     async def generate_content_async(self, contents, **kwargs) -> object:
         """Async variant, wraps the sync call since Vertex SDK has limited async support."""
         import asyncio
-        loop = asyncio.get_event_loop()
+        import contextvars
+        # run_in_executor does not carry context variables into the worker thread, so without copy_context() the
+        # active savi run (workflow, agent, user) is lost: the event goes out unattributed and a user-scoped cache
+        # never hits.
+        ctx = contextvars.copy_context()
+        loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
-            None, lambda: self.generate_content(contents, **kwargs)
+            None, lambda: ctx.run(self.generate_content, contents, **kwargs)
         )

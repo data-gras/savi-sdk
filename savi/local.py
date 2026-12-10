@@ -20,6 +20,8 @@ import json
 import logging
 import os
 
+from savi.content import strip_content
+from savi.otel_export import maybe_wrap_with_otlp_export
 
 _log = logging.getLogger("savi.local")
 if not _log.handlers:
@@ -129,7 +131,7 @@ class LocalEventEmitter:
 
     def emit(self, event: dict) -> None:
         # Content fields never reach a log line, even locally.
-        event = dict(event)
+        event = strip_content(event)
         if not event.get("is_error"):
             pricing = active_pricing(self._local_pricing)
             key = _find_key(pricing, event.get("model"))
@@ -197,7 +199,7 @@ def resolve_emitter(
     "explicit opt-in, no magic defaults" convention.
     """
     if local_mode:
-        return LocalEventEmitter(local_pricing=local_pricing)
+        return maybe_wrap_with_otlp_export(LocalEventEmitter(local_pricing=local_pricing))
     if savi_key and tenant_id:
         from savi.collector import AsyncEventEmitter
         emitter = AsyncEventEmitter(
@@ -205,7 +207,7 @@ def resolve_emitter(
             batch_size=batch_size,
             flush_interval_secs=flush_interval_secs,
         )
-        return emitter
+        return maybe_wrap_with_otlp_export(emitter)
     raise ValueError(
         "Pass savi_key and tenant_id for a real SAVI account, or set "
         "local_mode=True to run with zero network calls and no account. "

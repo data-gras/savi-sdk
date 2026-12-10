@@ -23,9 +23,9 @@ def _make_response(prompt=100, candidates=50):
     return resp
 
 
-def _wrapped(inner, emit_fn, enable_cache=False, workload_type=None):
+def _wrapped(inner, emit_fn, enable_cache=False, workload_type=None, cache_scope="user"):
     from savi.cache import ResponseCache
-    cache = ResponseCache() if enable_cache else None
+    cache = ResponseCache(scope=cache_scope) if enable_cache else None
     return _WrappedModel(inner, _MODEL, emit_fn, "ten_test", "engineering", masker=None,
                           workload_type=workload_type, cache=cache)
 
@@ -109,7 +109,7 @@ def test_cache_hit_avoids_second_provider_call():
     inner = MagicMock()
     inner.generate_content.return_value = _make_response()
     emit = MagicMock()
-    model = _wrapped(inner, emit, enable_cache=True)
+    model = _wrapped(inner, emit, enable_cache=True, cache_scope="tenant")
 
     r1 = model.generate_content("same prompt")
     r2 = model.generate_content("same prompt")
@@ -124,7 +124,7 @@ def test_cache_miss_for_different_prompt():
     inner = MagicMock()
     inner.generate_content.return_value = _make_response()
     emit = MagicMock()
-    model = _wrapped(inner, emit, enable_cache=True)
+    model = _wrapped(inner, emit, enable_cache=True, cache_scope="tenant")
 
     model.generate_content("prompt one")
     model.generate_content("a totally different prompt")
@@ -135,7 +135,7 @@ def test_cache_bypassed_for_streaming_calls():
     inner = MagicMock()
     inner.generate_content.return_value = _make_response()
     emit = MagicMock()
-    model = _wrapped(inner, emit, enable_cache=True)
+    model = _wrapped(inner, emit, enable_cache=True, cache_scope="tenant")
 
     model.generate_content("same", stream=True)
     model.generate_content("same", stream=True)
@@ -150,7 +150,7 @@ async def test_generate_content_async_inherits_caching():
     inner = MagicMock()
     inner.generate_content.return_value = _make_response()
     emit = MagicMock()
-    model = _wrapped(inner, emit, enable_cache=True)
+    model = _wrapped(inner, emit, enable_cache=True, cache_scope="tenant")
 
     r1 = await model.generate_content_async("same prompt")
     r2 = await model.generate_content_async("same prompt")
@@ -227,3 +227,20 @@ def test_finish_reason_none_when_no_candidates():
 
     event = emit.call_args[0][0]
     assert event["finish_reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_generate_content_async_keeps_the_savi_run_context():
+    # run_in_executor drops context variables unless copied: the user-scoped
+    # cache never hit and the event lost its run attribution.
+    from savi.context import start_run
+    inner = MagicMock()
+    inner.generate_content.return_value = _make_response()
+    emit = MagicMock()
+    model = _wrapped(inner, emit, enable_cache=True)  # default scope: user
+    with start_run("wf_async", user_id="alice"):
+        r1 = await model.generate_content_async("same prompt")
+        r2 = await model.generate_content_async("same prompt")
+    assert inner.generate_content.call_count == 1
+    assert r2 is r1
+    assert emit.call_args_list[0][0][0].get("workflow_id") == "wf_async"

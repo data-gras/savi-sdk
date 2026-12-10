@@ -177,7 +177,7 @@ def test_cache_hit_avoids_second_provider_call(mock_collector):
     client = SaviAzureOpenAI(
         azure_endpoint="https://my-resource.openai.azure.com/", api_key="test-key",
         api_version="2024-02-01", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(client._inner.chat.completions, "create", return_value=_make_response()) as mock_create:
         r1 = client.chat.completions.create(model=_MODEL, messages=[{"role": "user", "content": "same"}])
@@ -201,7 +201,7 @@ async def test_async_cache_hit_avoids_second_provider_call(mock_collector):
     client = SaviAsyncAzureOpenAI(
         azure_endpoint="https://my-resource.openai.azure.com/", api_key="test-key",
         api_version="2024-02-01", savi_key="sk_test", tenant_id="ten_test",
-        mask_pii=False, enable_cache=True, _collector=mock_collector,
+        mask_pii=False, enable_cache=True, cache_scope="tenant", _collector=mock_collector,
     )
     with patch.object(
         client._inner.chat.completions, "create", new=AsyncMock(return_value=_make_response()),
@@ -273,3 +273,16 @@ def test_finish_reason_captured_from_choices(client, mock_collector):
 
     event = mock_collector.emit.call_args[0][0]
     assert event["finish_reason"] == "content_filter"
+
+
+def test_cached_tokens_are_read_from_prompt_tokens_details(client, mock_collector):
+    # 13 Nov 2026: the wrapper read usage.cached_tokens, which OpenAI does not send, so this was always 0.
+    from types import SimpleNamespace as NS
+    r = MagicMock()
+    r.usage = NS(prompt_tokens=10_000, completion_tokens=50, total_tokens=10_050,
+                 prompt_tokens_details=NS(cached_tokens=8192))
+    r.model = "gpt-4o"
+    with patch.object(client._inner.chat.completions, "create", return_value=r):
+        client.chat.completions.create(model="gpt-4o", messages=[])
+    event = mock_collector.emit.call_args[0][0]
+    assert (event["tokens_in"], event["tokens_cached"]) == (10_000, 8192)
