@@ -366,7 +366,8 @@ def test_capture_off_sends_none_of_the_new_fields_even_inside_a_retrieval_block(
     assert not any(k in event for k in content.CONTENT_FIELDS) and MARKER not in json.dumps(event, default=str)
 
 
-GOLDEN = __import__("pathlib").Path(__file__).resolve().parents[3] / "backend" / "savi_api" / "tests" / "content" / "fixtures" / "sdk_content_event.json"
+# The SAVI backend ingests a copy of this file (backend/savi_api/tests/content/fixtures/sdk_content_event.json): change both together.
+GOLDEN = __import__("pathlib").Path(__file__).resolve().parent / "golden" / "sdk_content_event.json"
 
 
 def _golden_event() -> dict:
@@ -386,8 +387,6 @@ def _golden_event() -> dict:
 
 
 def test_the_event_matches_the_golden_file_the_backend_test_ingests():
-    if not GOLDEN.parent.exists():
-        pytest.skip("backend tree not present (SDK checked out alone)")
     event = _golden_event()
     if not GOLDEN.exists() or __import__("os").environ.get("UPDATE_GOLDEN"):
         GOLDEN.write_text(json.dumps(event, indent=2, sort_keys=True) + "\n", encoding="utf-8")
