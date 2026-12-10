@@ -179,7 +179,8 @@ def summarize(events=None):
     for e in billable:
         if e.get("lsh_fingerprint"):
             groups.setdefault(e["lsh_fingerprint"], []).append(e)
-    repeats = [g for g in groups.values() if len(g) >= 2]
+    # A prompt answered from the cache never reached the provider, so only calls that were sent count as repeats.
+    repeats = [g for g in groups.values() if sum(1 for e in g if not e.get("is_cache_hit")) >= 2]
     slowest = max((e for e in billable if not e.get("is_cache_hit")), key=lambda e: e.get("latency_ms") or 0, default=None)
     return {
         "calls": len(ev),
@@ -320,11 +321,11 @@ def _seen(s):
         items.append(f"<b>Personal data</b> was found in {s['pii_calls']} of {s['calls']} calls: {found}. "
                      "The text itself is not in this report.")
     for i, group in enumerate(s["repeats"]):
-        asked = len(group)
         cached = sum(1 for e in group if e.get("is_cache_hit"))
-        extra = f", {cached} answered from the cache" if cached else ""
-        items.append(f"<b>The same prompt went out {asked} times</b> to {_e(group[0].get('model'))}{extra}. "
-                     "Repeated prompts are how a looping agent shows up.")
+        sent = len(group) - cached
+        extra = f", and {cached} more {'was' if cached == 1 else 'were'} answered from the cache" if cached else ""
+        items.append(f"<b>The same prompt was sent {sent} times</b> to {_e(group[0].get('model'))}{extra}. "
+                     "If the answers were the same each time, the agent may be stuck.")
     if s["errors"]:
         items.append(f"<b>{s['errors']} call{'s' if s['errors'] != 1 else ''} failed.</b> Failed calls are not priced.")
     if s["slowest"] and s["slowest"].get("latency_ms", 0) >= 3000:

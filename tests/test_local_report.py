@@ -134,6 +134,18 @@ def test_the_same_prompt_sent_twice_is_noticed():
     assert len(repeats) == 1 and len(repeats[0]) == 2
 
 
+def test_repeats_answered_from_the_cache_are_not_counted_as_sent():
+    _run([_event(lsh_fingerprint="aa"), _event(lsh_fingerprint="aa", is_cache_hit=True)])
+    assert local_report.summarize()["repeats"] == []
+
+
+def test_a_repeat_is_worded_as_a_signal_not_a_verdict():
+    page = _html([_event(lsh_fingerprint="aa"), _event(lsh_fingerprint="aa"), _event(lsh_fingerprint="aa", is_cache_hit=True)])
+    assert "The same prompt was sent 2 times</b> to gpt-4o-mini-2024-07-18, and 1 more was answered from the cache" in page
+    assert "If the answers were the same each time, the agent may be stuck." in page
+    assert "looping agent" not in page
+
+
 def test_personal_data_is_counted_by_type():
     _run([_event(pii_flagged=True, pii_types={"EMAIL_ADDRESS": 1}), _event(pii_flagged=True, pii_types={"EMAIL_ADDRESS": 2, "PERSON": 1})])
     s = local_report.summarize()
