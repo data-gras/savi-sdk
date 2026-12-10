@@ -5,7 +5,7 @@ long_description = (Path(__file__).parent / "README.md").read_text(encoding="utf
 
 setup(
     name="savi-sdk",
-    version="0.20.0",
+    version="0.21.0",
     description="Lightweight observability SDK for LLM cost, latency, and PII",
     long_description=long_description,
     long_description_content_type="text/markdown",
@@ -19,11 +19,11 @@ setup(
         "Bug Tracker":   "https://github.com/data-gras/savi-sdk/issues",
         "Changelog":     "https://github.com/data-gras/savi-sdk/releases",
     },
-    license="MIT",
+    license_expression="MIT",
+    license_files=["LICENSE"],
     classifiers=[
         "Development Status :: 4 - Beta",
         "Intended Audience :: Developers",
-        "License :: OSI Approved :: MIT License",
         "Operating System :: OS Independent",
         "Programming Language :: Python :: 3",
         "Programming Language :: Python :: 3.11",

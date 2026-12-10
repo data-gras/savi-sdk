@@ -51,3 +51,29 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage.xml
           fail_ci_if_error: false
+
+  package:
+    # The test job runs from the source folder, where a module or data file left out of the wheel still imports.
+    name: Built wheel works on a clean install
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build and check
+        run: |
+          pip install build twine
+          python -m build
+          twine check dist/*
+
+      - name: Install the wheel alone in a clean environment and run it from outside the source folder
+        run: |
+          python -m venv /tmp/clean
+          /tmp/clean/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/clean/bin/python -c "import savi, savi.local, savi.local_report, savi.precheck, savi._fonts; from importlib.metadata import version; print('savi-sdk', version('savi-sdk'))"
+          /tmp/clean/bin/python -m savi.local_report --demo --out /tmp/sample.html
+          grep -q "@font-face" /tmp/sample.html
