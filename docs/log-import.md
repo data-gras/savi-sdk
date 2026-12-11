@@ -2,11 +2,13 @@
 
 [Back to the README](https://github.com/data-gras/savi-sdk#readme)
 
-If your calls already go through LiteLLM or an OpenTelemetry setup, or you saved the responses, you can skip the code changes above. Point the report at the files or a folder:
+If your calls already go through LiteLLM or an OpenTelemetry setup, or you saved the responses, you can skip the code change. Point the report at the files or a folder:
 
 ```
-python -m savi.local_report --import ./logs --pricing my-prices.json
+python -m savi.local_report --import ./logs
 ```
+
+To show costs, [make a prices file](https://github.com/data-gras/savi-sdk/blob/main/docs/getting-started.md#8-add-your-own-prices) and add `--pricing my-prices.json`.
 
 It reads JSON lines (one record per line), a file holding one JSON object, or a JSON list, and gzipped copies of any of these. In a folder it reads files ending in `.jsonl`, `.ndjson`, `.json` and `.log`. Four kinds of record are recognised:
 
