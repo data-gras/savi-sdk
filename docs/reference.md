@@ -413,6 +413,10 @@ client = SaviOpenAI(
 # now includes "cost_usd" in the logged event, computed from the rate you gave it
 ```
 
+To price the provider's prompt cache too, use named prices: `{"input": 3, "output": 15, "cached_input": 0.3,
+"cache_write": 3.75, "cache_write_1h": 6}`. Only `input` and `output` are required. Cache tokens with no price of their
+own are charged at `input`, and the event carries `cost_cache_unpriced: true`.
+
 Every provider wrapper supports `local_mode=True` the same way. Local mode
 and a real `savi_key`/`tenant_id` are mutually exclusive per client instance:
 pass one or the other, never both, and never neither (the constructor

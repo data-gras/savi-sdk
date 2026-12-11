@@ -148,14 +148,15 @@ def _calls(value, stats):
         stats.unknown += 1
 
 
-def _call(source, provider=None, model=None, tokens_in=0, tokens_out=0, tokens_cached=0, latency_ms=None,
-          timestamp_utc=None, is_error=False, error_code=None, is_cache_hit=False, workflow_id=None, agent_id=None,
+def _call(source, provider=None, model=None, tokens_in=0, tokens_out=0, tokens_cached=0, tokens_cache_write=0,
+          tokens_cache_write_1h=0, latency_ms=None, timestamp_utc=None, is_error=False, error_code=None, is_cache_hit=False, workflow_id=None, agent_id=None,
           user_id=None, lsh_fingerprint=None, pii_flagged=None, pii_types=None, log_cost_usd=None,
           log_saved_usd=None):
     """The only fields an imported call can carry. pii_flagged None means the source was not checked for personal data."""
     return {
         "source": source, "provider": _text(provider) or "unknown", "model": _text(model) or "unknown",
         "tokens_in": _count(tokens_in), "tokens_out": _count(tokens_out), "tokens_cached": _count(tokens_cached),
+        "tokens_cache_write": _count(tokens_cache_write), "tokens_cache_write_1h": _count(tokens_cache_write_1h),
         "latency_ms": latency_ms, "timestamp_utc": timestamp_utc, "is_error": bool(is_error),
         "error_code": _error_code(error_code) if is_error else None, "is_cache_hit": bool(is_cache_hit),
         "workflow_id": _text(workflow_id), "agent_id": _text(agent_id), "user_id": _text(user_id),
@@ -176,6 +177,7 @@ def _from_litellm(d):
         "litellm", provider=d.get("custom_llm_provider") or err.get("llm_provider"), model=d.get("model"),
         tokens_in=d.get("prompt_tokens"), tokens_out=d.get("completion_tokens"),
         tokens_cached=_usage.openai(usage_object).tokens_cached if usage_object else 0,
+        tokens_cache_write=usage_object.get("cache_creation_input_tokens") if usage_object else 0,
         latency_ms=round((end - start) * 1000) if start is not None and end is not None and end >= start else None,
         timestamp_utc=_from_epoch(start), is_error=failed,
         error_code=err.get("error_code") or err.get("error_class"), is_cache_hit=hit,
@@ -217,6 +219,7 @@ def _from_span(span, a):
         tokens_in=_first(a, "gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens"),
         tokens_out=_first(a, "gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens"),
         tokens_cached=a.get("gen_ai.usage.cache_read.input_tokens"),
+        tokens_cache_write=a.get("gen_ai.usage.cache_creation.input_tokens"),
         latency_ms=round((end - start) / 1_000_000) if start is not None and end is not None and end >= start else None,
         timestamp_utc=_from_epoch(start / 1e9 if start is not None else None), is_error=failed,
         error_code=a.get("error.type") or "error", is_cache_hit=a.get("savi.is_cache_hit") is True,
@@ -232,6 +235,7 @@ def _from_savi(d):
     return _call(
         "savi", provider=d.get("provider"), model=d.get("model"), tokens_in=d.get("tokens_in"),
         tokens_out=d.get("tokens_out"), tokens_cached=d.get("tokens_cached"),
+        tokens_cache_write=d.get("tokens_cache_write"), tokens_cache_write_1h=d.get("tokens_cache_write_1h"),
         latency_ms=_count(d["latency_ms"]) if _number(d.get("latency_ms")) is not None else None,
         timestamp_utc=_iso(d.get("timestamp_utc")), is_error=d.get("is_error") is True, error_code=d.get("error_code"),
         is_cache_hit=d.get("is_cache_hit") is True, workflow_id=d.get("workflow_id"), agent_id=d.get("agent_id"),
@@ -243,9 +247,11 @@ def _from_savi(d):
 
 def _from_response(d):
     u = d["usage"]
+    write = write_1h = 0
     if d.get("type") == "message" or "cache_creation_input_tokens" in u or "cache_read_input_tokens" in u:
         n = _usage.anthropic(u)
         provider, tokens_in, tokens_out, cached = "anthropic", n.tokens_in, u.get("output_tokens"), n.tokens_cached
+        write, write_1h = n.tokens_cache_write, n.tokens_cache_write_1h
     elif "prompt_tokens" in u:
         n = _usage.openai(u)
         provider, tokens_in, tokens_out, cached = "openai-format", n.tokens_in, u.get("completion_tokens"), n.tokens_cached
@@ -253,7 +259,8 @@ def _from_response(d):
         details = u.get("input_tokens_details") if isinstance(u.get("input_tokens_details"), dict) else {}
         provider, tokens_in, tokens_out, cached = "openai-format", u.get("input_tokens"), u.get("output_tokens"), details.get("cached_tokens")
     return _call("response", provider=provider, model=d.get("model"), tokens_in=tokens_in, tokens_out=tokens_out,
-                 tokens_cached=cached, timestamp_utc=_from_epoch(_number(d.get("created") or d.get("created_at"))))
+                 tokens_cached=cached, tokens_cache_write=write, tokens_cache_write_1h=write_1h,
+                 timestamp_utc=_from_epoch(_number(d.get("created") or d.get("created_at"))))
 
 
 def _attributes(items):

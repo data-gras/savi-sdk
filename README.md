@@ -101,7 +101,7 @@ Add `--pricing my-prices.json` once you have made that file. [Read logs you alre
 
 ## When not to use this
 
-- **You need the exact bill.** Costs use the prices you enter. They ignore provider cache pricing, and a streamed OpenAI call is under-counted unless you set `stream_options={"include_usage": True}`.
+- **You need the exact bill.** Costs use the prices you enter. Cached prompts are charged at the full input price unless you [add cache prices](https://github.com/data-gras/savi-sdk/blob/main/docs/getting-started.md#prices-for-cached-prompts), and a streamed OpenAI call is under-counted unless you set `stream_options={"include_usage": True}`.
 - **You need to keep personal data from your provider.** savi-sdk flags it. The prompt you send is not changed.
 - **You want to test answer quality.** Local mode doesn't score answers.
 - **You want history or a team dashboard.** Local mode has neither.

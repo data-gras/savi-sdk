@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Local costs can now price the provider's prompt cache. Every input token used to be charged at the full input price, so calls that read from a cache looked too expensive and calls that wrote to one could look too cheap. Add `cached_input`, `cache_write` and `cache_write_1h` to a model's price: `{"your-model": {"input": 3, "output": 15, "cached_input": 0.3}}`. Prices given as two numbers work as before.
+- The report and the printed summary say how many calls used a provider cache with no cache price.
+- Imported logs keep their cache-write counts (LiteLLM, OpenTelemetry, SAVI events and saved Anthropic responses).
+
+### Added
+
+- SAVI's OpenTelemetry export includes `gen_ai.usage.cache_read.input_tokens` and `gen_ai.usage.cache_creation.input_tokens`.
+
 ## 0.22.0
 
 ### Fixed
