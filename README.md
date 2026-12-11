@@ -16,12 +16,12 @@ savi-sdk wraps the client you already use for OpenAI, Azure OpenAI, Anthropic, G
 
 ## What the report shows
 
-- **Cost by model,** from prices you enter. A model with no price is left out of the total and named, never guessed.
+- **Cost by model,** from prices you enter. A model with no price is named and left out of the total.
 - **Prompts with personal data,** by type, such as an email address or a person's name. This includes [Australian and Indian ID numbers](https://github.com/data-gras/savi-sdk/blob/main/docs/personal-data-ids.md): TFN, Medicare, ABN, ACN, Aadhaar, PAN and UPI. It needs the [personal-data add-on](#flag-personal-data).
 - **Failed calls,** and how long the rest took.
 - **Repeated prompts,** so you can see what a cache would catch.
 
-The report never holds what was asked or answered.
+The report never holds what was asked or answered. Workflow, agent and user names do appear, unless you pass `hide_names=True`.
 
 ## Try it now: no account, no API key
 
@@ -29,6 +29,8 @@ The report never holds what was asked or answered.
 pip install savi-sdk
 python -m savi.local_report --demo
 ```
+
+Needs Python 3.11 or later.
 
 This writes `savi-sample-report.html` from made-up calls, and the report says it is a sample. Nothing is sent anywhere.
 
@@ -88,21 +90,23 @@ Add `--pricing my-prices.json` once you have made that file. [Read logs you alre
 
 ## Where this fits
 
+![How savi-sdk fits: your AI apps call the provider directly, the SDK wraps the client and records usage, cost, personal-data flags and run context. Local mode needs no account and sends nothing; it prints each call, writes an HTML report, and can read LiteLLM and OpenTelemetry logs you already have. Connected mode sends the records to the SAVI platform for analytics, policy signals, budgets and alerts. Optional: a local response cache, a pre-call policy check, outcome signals and OpenTelemetry export. Masking personal data protects SAVI's records, not the prompts sent to providers.](https://raw.githubusercontent.com/data-gras/savi-sdk/main/docs/images/savi-sdk-overview.png)
+
 | Approach | Good for | What it misses |
 |---|---|---|
 | Your provider's billing page | What you are charged | Which prompts held personal data or were sent twice |
 | Gateway or proxy | One place for limits and records across teams | Calls that don't go through it |
-| Observability platform | History, traces and quality tests across teams | Anything you don't send to it, and it needs an account or a server to run |
+| Observability platform | History, traces and quality tests across teams | Anything you don't send to it. Most need an account or a server |
 | **savi-sdk, local mode** | Cost and personal data for one run, on your own computer | History across runs, other teams, spend limits and alerts |
 
 ## When not to use this
 
-- **You need the exact bill.** Costs are estimates from the prices you enter.
+- **You need the exact bill.** Costs use the prices you enter. They ignore provider cache pricing, and a streamed OpenAI call is under-counted unless you set `stream_options={"include_usage": True}`.
 - **You need to keep personal data from your provider.** savi-sdk flags it. The prompt you send is not changed.
-- **You want to test answer quality.** It measures cost, time and personal data, not whether an answer is right.
-- **You want history or a team dashboard for free.** Local mode has neither. SAVI's connected mode adds them, with spend limits and alerts. It is hosted and closed-source; this SDK is the open-source client. [Book a demo](https://www.datagras.com/savi/contact?utm_source=github&utm_medium=readme&utm_campaign=sdk-readme).
+- **You want to test answer quality.** Local mode doesn't score answers.
+- **You want history or a team dashboard.** Local mode has neither.
 
-![How savi-sdk fits: your AI apps call the provider directly, the SDK wraps the client and records usage, cost, personal-data flags and run context. Local mode needs no account and sends nothing; it prints each call, writes an HTML report, and can read LiteLLM and OpenTelemetry logs you already have. Connected mode sends the records to the SAVI platform for analytics, policy signals, budgets and alerts. Optional: a local response cache, a pre-call policy check, outcome signals and OpenTelemetry export. Masking personal data protects SAVI's records, not the prompts sent to providers.](https://raw.githubusercontent.com/data-gras/savi-sdk/main/docs/images/savi-sdk-overview.png)
+SAVI's connected mode adds both, with spend limits and alerts. It is hosted and closed-source; this SDK is the open-source client. [Book a demo](https://www.datagras.com/savi/contact?utm_source=github&utm_medium=readme&utm_campaign=sdk-readme).
 
 ## More
 
