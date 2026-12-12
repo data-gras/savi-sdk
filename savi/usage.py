@@ -55,6 +55,14 @@ def openai(usage: Any) -> Usage:
     return Usage(total, min(read, total), 0)
 
 
+def openai_responses(usage: Any) -> Usage:
+    """Responses API: input_tokens includes the cached part, reported under input_tokens_details.cached_tokens."""
+    total = _n(_get(usage, "input_tokens"))
+    details = _get(usage, "input_tokens_details")
+    read = _n(_get(details, "cached_tokens")) if details is not None else 0
+    return Usage(total, min(read, total), 0)
+
+
 def bedrock(usage: dict) -> Usage:
     """Converse: inputTokens, cacheReadInputTokens, cacheWriteInputTokens, totalTokens.
 

@@ -12,6 +12,8 @@ from savi.local import resolve_emitter
 from savi.pii import fingerprint
 from savi.cache import ResponseCache
 from savi import usage as _usage
+from savi._passthrough import ClientPassThrough, PassThrough, mark_instrumented
+from savi.openai_responses import AsyncResponsesProxy, ResponsesProxy
 from savi.content import ContentCapture, resolve_capture, OpenAIContentMixin
 
 try:
@@ -56,7 +58,7 @@ def _client_kwargs(api_key, timeout, max_retries, base_url=None):
     return kwargs
 
 
-class SaviOpenAI:
+class SaviOpenAI(ClientPassThrough):
     def __init__(self, api_key: str, savi_key: "str | None" = None, tenant_id: "str | None" = None,
                  team_id: str = "default",
                  endpoint: str = _DEFAULT_ENDPOINT,
@@ -99,20 +101,27 @@ class SaviOpenAI:
         emit   = masked_reporter(self._collector.emit, send_masked, masker)
         cache  = ResponseCache(cache_ttl_seconds, cache_max_size, cache_scope) if enable_cache else None
         # Prevent auto_instrument from wrapping this client a second time.
-        self._inner.chat.completions._savi_instrumented = True
+        mark_instrumented(self._inner)
         self.chat       = _ChatProxy(self._inner, emit, tenant_id, team_id, masker, workload_type, cache)
         self.chat.completions._content = resolve_capture(capture_content)
         self.embeddings = _EmbeddingsProxy(self._inner, emit, tenant_id, team_id, masker, embedding_workload_type)
-        self.chat.completions._precheck = self.embeddings._precheck = resolve_precheck(precheck, savi_key, team_id, endpoint)
-        self.chat.completions._send_masked = self.embeddings._send_masked = send_masked
+        self.responses  = ResponsesProxy(self._inner, emit, tenant_id, team_id, masker, workload_type)
+        self.responses._content = self.chat.completions._content
+        self.chat.completions._precheck = self.embeddings._precheck = self.responses._precheck =             resolve_precheck(precheck, savi_key, team_id, endpoint)
+        self.chat.completions._send_masked = self.embeddings._send_masked = self.responses._send_masked = send_masked
 
 
-class _ChatProxy:
+class _ChatProxy(PassThrough):
+    _target_path = ("chat",)
+
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
+        self._inner      = inner
         self.completions = _CompletionsProxy(inner, emit_fn, tenant_id, team_id, masker, workload_type, cache)
 
 
-class _CompletionsProxy(OpenAIContentMixin):
+class _CompletionsProxy(OpenAIContentMixin, PassThrough):
+    _target_path = ("chat", "completions")
+
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
         self._inner         = inner
         self._emit          = emit_fn
@@ -199,7 +208,9 @@ def _prompt_fingerprint(masked_msgs, model: str, kwargs: dict) -> str:
     return fingerprint((masked_msgs, model, kwargs))
 
 
-class _EmbeddingsProxy:
+class _EmbeddingsProxy(PassThrough):
+    _target_path = ("embeddings",)
+
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None):
         self._inner         = inner
         self._emit          = emit_fn
@@ -361,7 +372,7 @@ def _build_error_payload(tenant_id, team_id, model, latency_ms, fp, pii_flagged,
     return payload
 
 
-class SaviAsyncOpenAI:
+class SaviAsyncOpenAI(ClientPassThrough):
     """Async-native equivalent of SaviOpenAI, wraps openai.AsyncOpenAI so it can
     be awaited from async application code (SaviOpenAI wraps the *synchronous*
     openai.OpenAI client and cannot be awaited; calling its .create() from an
@@ -413,20 +424,27 @@ class SaviAsyncOpenAI:
         emit   = masked_reporter(self._collector.emit, send_masked, masker)
         cache  = ResponseCache(cache_ttl_seconds, cache_max_size, cache_scope) if enable_cache else None
         # Prevent auto_instrument from wrapping this client a second time.
-        self._inner.chat.completions._savi_instrumented = True
+        mark_instrumented(self._inner)
         self.chat       = _AsyncChatProxy(self._inner, emit, tenant_id, team_id, masker, workload_type, cache)
         self.chat.completions._content = resolve_capture(capture_content)
         self.embeddings = _AsyncEmbeddingsProxy(self._inner, emit, tenant_id, team_id, masker, embedding_workload_type)
-        self.chat.completions._precheck = self.embeddings._precheck = resolve_precheck(precheck, savi_key, team_id, endpoint)
-        self.chat.completions._send_masked = self.embeddings._send_masked = send_masked
+        self.responses  = AsyncResponsesProxy(self._inner, emit, tenant_id, team_id, masker, workload_type)
+        self.responses._content = self.chat.completions._content
+        self.chat.completions._precheck = self.embeddings._precheck = self.responses._precheck =             resolve_precheck(precheck, savi_key, team_id, endpoint)
+        self.chat.completions._send_masked = self.embeddings._send_masked = self.responses._send_masked = send_masked
 
 
-class _AsyncChatProxy:
+class _AsyncChatProxy(PassThrough):
+    _target_path = ("chat",)
+
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
+        self._inner      = inner
         self.completions = _AsyncCompletionsProxy(inner, emit_fn, tenant_id, team_id, masker, workload_type, cache)
 
 
-class _AsyncCompletionsProxy(OpenAIContentMixin):
+class _AsyncCompletionsProxy(OpenAIContentMixin, PassThrough):
+    _target_path = ("chat", "completions")
+
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
         self._inner         = inner
         self._emit          = emit_fn
@@ -491,7 +509,9 @@ class _AsyncCompletionsProxy(OpenAIContentMixin):
         return response
 
 
-class _AsyncEmbeddingsProxy:
+class _AsyncEmbeddingsProxy(PassThrough):
+    _target_path = ("embeddings",)
+
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None):
         self._inner         = inner
         self._emit          = emit_fn

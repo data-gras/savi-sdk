@@ -4,8 +4,9 @@ SaviOpenAI/SaviAnthropic only intercept calls through their own wrapped
 client, so a plain openai.OpenAI() or anthropic.Anthropic() constructed
 elsewhere (a sub-agent framework, a missed wrap) is invisible to SAVI.
 This patches the provider SDK classes directly -
-openai.resources.chat.completions.{Completions,AsyncCompletions}.create
-and anthropic.resources.messages.{Messages,AsyncMessages}.create - so
+openai.resources.chat.completions.{Completions,AsyncCompletions}.create,
+openai.resources.responses.{Responses,AsyncResponses}.create
+and anthropic.resources.messages.{Messages,AsyncMessages}.create and .stream - so
 every client built in this process after enable_auto_instrumentation()
 is covered, including ones SAVI's own code never sees. Only providers
 whose package is installed get patched.
@@ -21,7 +22,8 @@ what SAVI's own telemetry captures.
 Must be called before constructing any client you want covered.
 
 Scope is narrower than SaviOpenAI/SaviAnthropic: chat/messages
-completions only, no embeddings, no response caching.
+completions, OpenAI responses and Claude messages.stream only, no
+embeddings, no response caching.
 
 Same local_mode option as every direct wrapper (see resolve_emitter() in
 savi/local.py): pass local_mode=True for the same zero-account,
@@ -159,6 +161,12 @@ def _patch_openai() -> None:
         return
     _patch_method(Completions, "create", _make_sync_wrapper("openai"))
     _patch_method(AsyncCompletions, "create", _make_async_wrapper("openai"))
+    try:
+        from openai.resources.responses import Responses, AsyncResponses
+    except ImportError:
+        return  # an openai release from before the Responses API
+    _patch_method(Responses, "create", _make_responses_wrapper(False))
+    _patch_method(AsyncResponses, "create", _make_responses_wrapper(True))
 
 
 def _patch_anthropic() -> None:
@@ -169,6 +177,8 @@ def _patch_anthropic() -> None:
         return
     _patch_method(Messages, "create", _make_sync_wrapper("anthropic"))
     _patch_method(AsyncMessages, "create", _make_async_wrapper("anthropic"))
+    _patch_method(Messages, "stream", _make_anthropic_stream_wrapper(False))
+    _patch_method(AsyncMessages, "stream", _make_anthropic_stream_wrapper(True))
 
 
 def _mask_messages(messages):
@@ -293,5 +303,84 @@ def _make_async_wrapper(provider: str):
             # call directly here without awaiting it.
             _emit(provider, response, latency_ms, fp, pii_flagged, pii_types, messages, kwargs.get("system"))
             return response
+        return wrapper
+    return make
+
+
+def _responses_telemetry(kwargs):
+    from savi import openai_responses as r
+    try:
+        masked_input, masked_instructions, pii_flagged, pii_types = r.mask_input(
+            _state["masker"], kwargs.get("input"), kwargs.get("instructions"))
+        rest = {k: v for k, v in kwargs.items() if k not in ("input", "instructions")}
+        return fingerprint((masked_input, masked_instructions, rest)), pii_flagged, pii_types
+    except Exception:
+        # Telemetry must never break the customer's call.
+        logger.debug("savi.auto_instrument: could not read the request", exc_info=True)
+        return "", False, None
+
+
+def _responses_done(kwargs, response, t0, fp, pii_flagged, pii_types, is_async):
+    from savi import openai_responses as r, streaming
+    collector = _state["collector"]
+    if kwargs.get("stream"):
+        return streaming.track_stream(response, provider="openai", model=kwargs.get("model"), emit=collector.emit,
+                                      tenant=_state["tenant_id"], team=_state["team_id"], fp=fp,
+                                      pii_flagged=pii_flagged, pii_types=pii_types,
+                                      workload_type=_state["workload_type"], is_async=is_async, observe=r.observe)
+    try:
+        payload = r.build_payload("openai", _state["tenant_id"], _state["team_id"], response,
+                                  int((time.monotonic() - t0) * 1000), fp, pii_flagged, pii_types,
+                                  _state["workload_type"])
+        collector.emit(add_content(payload, _state.get("content"), _state["masker"],
+                                   messages=r.as_messages(kwargs.get("input")), system=kwargs.get("instructions"),
+                                   response_text=r.response_text(response)))
+    except Exception:
+        logger.debug("savi.auto_instrument: failed to emit event", exc_info=True)
+    return response
+
+
+def _make_responses_wrapper(is_async: bool):
+    # The provider always gets the caller's own arguments; masking only shapes SAVI's telemetry.
+    def make(original):
+        if is_async:
+            async def wrapper(self, *args, **kwargs):
+                if getattr(self, "_savi_instrumented", False) or not _state["enabled"]:
+                    return await original(self, *args, **kwargs)
+                fp, pii_flagged, pii_types = _responses_telemetry(kwargs)
+                t0 = time.monotonic()
+                response = await original(self, *args, **kwargs)
+                return _responses_done(kwargs, response, t0, fp, pii_flagged, pii_types, True)
+        else:
+            def wrapper(self, *args, **kwargs):
+                if getattr(self, "_savi_instrumented", False) or not _state["enabled"]:
+                    return original(self, *args, **kwargs)
+                fp, pii_flagged, pii_types = _responses_telemetry(kwargs)
+                t0 = time.monotonic()
+                response = original(self, *args, **kwargs)
+                return _responses_done(kwargs, response, t0, fp, pii_flagged, pii_types, False)
+        return wrapper
+    return make
+
+
+def _make_anthropic_stream_wrapper(is_async: bool):
+    # messages.stream() is a plain method on both clients; it returns a manager and sends nothing until it is opened.
+    def make(original):
+        def wrapper(self, *args, **kwargs):
+            manager = original(self, *args, **kwargs)
+            if getattr(self, "_savi_instrumented", False) or not _state["enabled"]:
+                return manager
+            try:
+                from savi import anthropic_stream
+                masked_msgs, pii_flagged, pii_types = _mask_messages(kwargs.get("messages"))
+                fp = fingerprint(masked_msgs) if masked_msgs is not None else ""
+                wrap = anthropic_stream.wrapper_for(
+                    model=kwargs.get("model"), emit=_state["collector"].emit, tenant=_state["tenant_id"],
+                    team=_state["team_id"], fp=fp, pii_flagged=pii_flagged, pii_types=pii_types,
+                    workload_type=_state["workload_type"], is_async=is_async)
+                return anthropic_stream.StreamManager(lambda: manager, wrap)
+            except Exception:
+                logger.debug("savi.auto_instrument: could not wrap messages.stream", exc_info=True)
+                return manager
         return wrapper
     return make

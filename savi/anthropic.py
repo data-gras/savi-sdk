@@ -11,6 +11,8 @@ from savi.local import resolve_emitter
 from savi.pii import fingerprint
 from savi.cache import ResponseCache
 from savi import usage as _usage
+from savi import anthropic_stream
+from savi._passthrough import ClientPassThrough, PassThrough, mark_anthropic_instrumented
 from savi.content import ContentCapture, resolve_capture, AnthropicContentMixin
 
 try:
@@ -44,8 +46,11 @@ def _build_masker(mask_pii, pii_entities, pii_exclude_entities=None):
         return None
 
 
-def _client_kwargs(api_key, timeout, max_retries):
+def _client_kwargs(api_key, timeout, max_retries, base_url=None):
     kwargs = {"api_key": api_key}
+    # A company AI gateway in front of Anthropic. Left out, Anthropic's client reads ANTHROPIC_BASE_URL.
+    if base_url is not None:
+        kwargs["base_url"] = base_url
     if timeout is not None:
         kwargs["timeout"] = timeout
     if max_retries is not None:
@@ -53,11 +58,13 @@ def _client_kwargs(api_key, timeout, max_retries):
     return kwargs
 
 
-class SaviAnthropic:
+class SaviAnthropic(ClientPassThrough):
     """Drop-in Anthropic replacement. Tracks cache_read_input_tokens for
     accurate cost, and (with mask_pii, on by default) detects PII in prompts
     so SAVI's own telemetry never stores it. The request Anthropic itself
     receives is never modified by this; see _scan_system_for_pii below."""
+    _mark = staticmethod(mark_anthropic_instrumented)
+
     def __init__(self, api_key: str, savi_key: "str | None" = None, tenant_id: "str | None" = None,
                  team_id: str = "default",
                  endpoint: str = _DEFAULT_ENDPOINT,
@@ -69,6 +76,7 @@ class SaviAnthropic:
                  workload_type: "str | None" = None,
                  timeout: "float | None" = None,
                  max_retries: "int | None" = None,
+                 base_url: "str | None" = None,
                  enable_cache: bool = False,
                  cache_scope: str = "user",
                  cache_ttl_seconds: float = 300.0,
@@ -81,7 +89,7 @@ class SaviAnthropic:
                  # True sends the provider the prompt with personal data masked, so a rule that allows masked data lets it through.
                  send_masked: bool = False,
                  _collector=None):
-        self._inner     = _Anthropic(**_client_kwargs(api_key, timeout, max_retries))
+        self._inner     = _Anthropic(**_client_kwargs(api_key, timeout, max_retries, base_url))
         self._tenant_id = tenant_id
         self._team_id   = team_id
         self._collector = _collector or resolve_emitter(
@@ -99,7 +107,26 @@ class SaviAnthropic:
         self.messages._send_masked = send_masked
 
 
-class _MessagesProxy(AnthropicContentMixin):
+class _StreamOpener:
+    def _open_stream(self, model, messages, max_tokens, kwargs, is_async):
+        """Masking, personal-data flags and fingerprint as create() does them; the request is sent when the stream opens."""
+        masked_msgs, pii_flagged, pii_types = _mask(self._masker, messages)
+        sent = getattr(self, "_send_masked", False)
+        check = ("anthropic", model, pii_types, sent and pii_flagged)
+        pii_flagged, pii_types = _merge_pii(pii_flagged, pii_types, _scan_system_for_pii(self._masker, kwargs.get("system")))
+        fp = _prompt_fingerprint(masked_msgs, model, max_tokens, kwargs)
+        def manager():
+            return self._inner.messages.stream(model=model, messages=masked_msgs if sent else messages,
+                                               max_tokens=max_tokens, **kwargs)
+        wrap = anthropic_stream.wrapper_for(model=model, emit=self._emit, tenant=self._tenant, team=self._team, fp=fp,
+                                            pii_flagged=pii_flagged, pii_types=pii_types,
+                                            workload_type=self._workload_type, is_async=is_async)
+        return manager, wrap, check
+
+
+class _MessagesProxy(_StreamOpener, AnthropicContentMixin, PassThrough):
+    _target_path = ("messages",)
+
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
         self._inner        = inner
         self._emit         = emit_fn
@@ -154,6 +181,11 @@ class _MessagesProxy(AnthropicContentMixin):
         except Exception:
             _log.debug("savi.anthropic: emit failed", exc_info=True)
         return response
+
+    def stream(self, *, model: str, messages: list, max_tokens: int, **kwargs):
+        """messages.stream(): counted once when the stream ends, fails or is closed."""
+        manager, wrap, check = self._open_stream(model, messages, max_tokens, kwargs, is_async=False)
+        return anthropic_stream.StreamManager(manager, wrap, before=lambda: guard(getattr(self, "_precheck", None), *check))
 
 
 def _track_stream(stream, is_async, model, emit, tenant, team, fp, pii_flagged, pii_types, workload_type):
@@ -245,7 +277,7 @@ def _build_payload(tenant_id, team_id, response, latency_ms, fp, pii_flagged, pi
     return payload
 
 
-class SaviAsyncAnthropic:
+class SaviAsyncAnthropic(ClientPassThrough):
     """Async-native equivalent of SaviAnthropic, wraps anthropic.AsyncAnthropic
     so it can be awaited from async application code (SaviAnthropic wraps the
     *synchronous* anthropic.Anthropic client and cannot be awaited). Same
@@ -255,6 +287,8 @@ class SaviAsyncAnthropic:
         client = SaviAsyncAnthropic(api_key=..., savi_key=..., tenant_id=...)
         response = await client.messages.create(model=..., messages=..., max_tokens=...)
     """
+    _mark = staticmethod(mark_anthropic_instrumented)
+
     def __init__(self, api_key: str, savi_key: "str | None" = None, tenant_id: "str | None" = None,
                  team_id: str = "default",
                  endpoint: str = _DEFAULT_ENDPOINT,
@@ -266,6 +300,7 @@ class SaviAsyncAnthropic:
                  workload_type: "str | None" = None,
                  timeout: "float | None" = None,
                  max_retries: "int | None" = None,
+                 base_url: "str | None" = None,
                  enable_cache: bool = False,
                  cache_scope: str = "user",
                  cache_ttl_seconds: float = 300.0,
@@ -280,7 +315,7 @@ class SaviAsyncAnthropic:
                  _collector=None):
         if _AsyncAnthropic is None:
             raise ImportError("anthropic>=0.40 with AsyncAnthropic support is required for SaviAsyncAnthropic")
-        self._inner     = _AsyncAnthropic(**_client_kwargs(api_key, timeout, max_retries))
+        self._inner     = _AsyncAnthropic(**_client_kwargs(api_key, timeout, max_retries, base_url))
         self._tenant_id = tenant_id
         self._team_id   = team_id
         self._collector = _collector or resolve_emitter(
@@ -298,7 +333,9 @@ class SaviAsyncAnthropic:
         self.messages._send_masked = send_masked
 
 
-class _AsyncMessagesProxy(AnthropicContentMixin):
+class _AsyncMessagesProxy(_StreamOpener, AnthropicContentMixin, PassThrough):
+    _target_path = ("messages",)
+
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
         self._inner        = inner
         self._emit         = emit_fn
@@ -355,6 +392,11 @@ class _AsyncMessagesProxy(AnthropicContentMixin):
         except Exception:
             _log.debug("savi.anthropic: emit failed", exc_info=True)
         return response
+
+    def stream(self, *, model: str, messages: list, max_tokens: int, **kwargs):
+        """messages.stream(), used with `async with`: counted once when the stream ends, fails or is closed."""
+        manager, wrap, check = self._open_stream(model, messages, max_tokens, kwargs, is_async=True)
+        return anthropic_stream.StreamManager(manager, wrap, abefore=lambda: aguard(getattr(self, "_precheck", None), *check))
 
 
 def _usage_fields(u, tokens_out) -> dict:

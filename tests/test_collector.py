@@ -279,3 +279,118 @@ def test_a_200_without_rejections_logs_nothing(caplog):
     with caplog.at_level(logging.WARNING, logger="savi.collector"):
         c._log_rejected(resp)
     assert caplog.text == ""
+
+
+# F3 (first-customer fix plan, 12 Dec 2026): one event that is not valid JSON used to kill the
+# background sender, losing its whole batch and everything emitted after it until restart.
+
+def _encoding_post(resp):
+    """A post that encodes the body the way httpx does, so a bad event fails as it would for real."""
+    import json
+
+    def post(*args, **kwargs):
+        json.dumps(kwargs["json"], ensure_ascii=False, allow_nan=False)
+        return resp
+    return post
+
+
+def _ok():
+    resp = Mock(status_code=200)
+    resp.json.return_value = {"status": "success"}
+    return resp
+
+
+def test_bad_event_is_skipped_and_the_good_one_is_sent(caplog):
+    import datetime
+    emitter = _emitter()
+    emitter.emit({"event_id": "evt_bad", "prompt": "secret words", "at": datetime.datetime(2026, 12, 12)})
+    emitter.emit({"event_id": "evt_good"})
+    with caplog.at_level(logging.WARNING), patch("savi.collector.httpx.post",
+                                                 side_effect=_encoding_post(_ok())) as post:
+        emitter._flush()
+    assert [e["event_id"] for e in post.call_args.kwargs["json"]["events"]] == ["evt_good"]
+    assert "evt_bad" in caplog.text and "not valid JSON" in caplog.text
+    assert "secret words" not in caplog.text
+    assert len(emitter._buffer) == 0
+
+
+def test_nan_event_is_skipped():
+    emitter = _emitter()
+    emitter.emit({"event_id": "evt_nan", "cost_usd": float("nan")})
+    emitter.emit({"event_id": "evt_good", "cost_usd": 0.01})
+    with patch("savi.collector.httpx.post", side_effect=_encoding_post(_ok())) as post:
+        emitter._flush()
+    assert [e["event_id"] for e in post.call_args.kwargs["json"]["events"]] == ["evt_good"]
+
+
+def test_batch_of_only_bad_events_sends_nothing():
+    emitter = _emitter()
+    emitter.emit({"event_id": "evt_bad", "at": object()})
+    with patch("savi.collector.httpx.post") as post:
+        emitter._flush()
+    post.assert_not_called()
+    assert len(emitter._buffer) == 0
+
+
+def test_unexpected_send_error_is_logged_and_not_resent(caplog):
+    emitter = _emitter()
+    emitter.emit({"event_id": "evt_1"})
+    with caplog.at_level(logging.WARNING), patch("savi.collector.httpx.post",
+                                                 side_effect=RuntimeError("boom")):
+        emitter._flush()  # must not raise
+    assert "dropped 1 event(s)" in caplog.text and "boom" in caplog.text
+    assert len(emitter._buffer) == 0
+
+
+def test_public_flush_does_not_raise_on_a_bad_event():
+    emitter = _emitter()
+    emitter.emit({"event_id": "evt_bad", "at": object()})
+    emitter.emit({"event_id": "evt_good"})
+    with patch("savi.collector.httpx.post", side_effect=_encoding_post(_ok())) as post:
+        emitter.flush()
+    assert post.call_count == 1
+
+
+def test_background_sender_keeps_running_after_a_bad_event():
+    import datetime
+    import threading
+    import time
+    sent = []
+    done = threading.Event()
+
+    def post(*args, **kwargs):
+        _encoding_post(_ok())(*args, **kwargs)
+        sent.extend(e["event_id"] for e in kwargs["json"]["events"])
+        if "evt_later" in sent:
+            done.set()
+        return _ok()
+
+    with patch("savi.collector.httpx.post", side_effect=post):
+        emitter = AsyncEventEmitter(endpoint="http://test", savi_key="sk_test", flush_interval_secs=0.02)
+        emitter.emit({"event_id": "evt_bad", "at": datetime.datetime(2026, 12, 12)})
+        emitter.emit({"event_id": "evt_good"})
+        time.sleep(0.1)  # let the first tick send the good event
+        emitter.emit({"event_id": "evt_later"})
+        assert done.wait(2.0), sent
+    assert emitter._thread.is_alive()
+    assert sent == ["evt_good", "evt_later"]
+
+
+def test_background_sender_survives_an_unexpected_error_in_flush():
+    import threading
+    calls = []
+    second = threading.Event()
+
+    def flaky_flush():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("unexpected")
+        second.set()
+
+    emitter = AsyncEventEmitter.__new__(AsyncEventEmitter)
+    emitter._flush_interval = 0.01
+    emitter._flush = flaky_flush
+    thread = threading.Thread(target=emitter._flush_loop, daemon=True)
+    thread.start()
+    assert second.wait(2.0)
+    assert thread.is_alive()
