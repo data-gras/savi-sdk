@@ -1,6 +1,5 @@
 import json
 import logging
-import sys
 from typing import Optional
 
 from savi.pii_ids import ID_ENTITIES, find_ids

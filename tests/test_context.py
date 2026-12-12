@@ -1,4 +1,3 @@
-import pytest
 from savi.context import SpanContext, get_current_span_id, get_current_context
 
 def test_span_context_enters_and_exits():
@@ -19,7 +18,7 @@ def test_span_id_format():
         assert len(span.span_id) > 10
 
 def test_agent_id_stored_and_retrievable():
-    with SpanContext(workflow_id="wf", agent_id="agent-001") as span:
+    with SpanContext(workflow_id="wf", agent_id="agent-001"):
         ctx = get_current_context()
         assert ctx is not None
         assert ctx.agent_id == "agent-001"

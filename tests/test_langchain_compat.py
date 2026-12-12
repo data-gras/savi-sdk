@@ -25,8 +25,8 @@ import pytest
 
 langchain_openai = pytest.importorskip("langchain_openai")
 
-from unittest.mock import MagicMock, patch
-from savi import auto_instrument
+from unittest.mock import MagicMock, patch  # noqa: E402
+from savi import auto_instrument  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

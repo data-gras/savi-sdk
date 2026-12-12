@@ -3,7 +3,7 @@
 boto3 is mocked throughout — no real AWS calls or credentials required.
 """
 import pytest
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import MagicMock, patch
 from savi.bedrock import SaviBedrockRuntime, _mask_converse_messages
 from savi.context import SpanContext
 

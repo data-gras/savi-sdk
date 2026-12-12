@@ -15,7 +15,6 @@ import weakref
 from unittest.mock import Mock, patch
 
 import httpx
-import pytest
 
 from savi.collector import AsyncEventEmitter
 

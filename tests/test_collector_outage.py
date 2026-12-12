@@ -5,7 +5,6 @@ a batch with no acceptable call is a 422, otherwise the refused ones are listed 
 """
 import json
 import logging
-import socket
 import threading
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
