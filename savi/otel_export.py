@@ -84,6 +84,8 @@ class OtlpEventTranslator:
 
             _set_if_present(span, event, "tokens_in",      "gen_ai.usage.input_tokens")
             _set_if_present(span, event, "tokens_out",      "gen_ai.usage.output_tokens")
+            _set_if_present(span, event, "tokens_cached",      "gen_ai.usage.cache_read.input_tokens")
+            _set_if_present(span, event, "tokens_cache_write", "gen_ai.usage.cache_creation.input_tokens")
             _set_if_present(span, event, "finish_reason",   "gen_ai.response.finish_reasons")
             # Not part of GenAI semconv - SAVI-specific correlation/governance
             # fields, namespaced so they never collide with a standard key.

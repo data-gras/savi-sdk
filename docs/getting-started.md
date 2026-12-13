@@ -132,6 +132,18 @@ local_report.start(pricing="my-prices.json")
 
 A price matches a model name that starts with it, so `gpt-4o-mini` also covers `gpt-4o-mini-2024-07-18`, the name OpenAI sends back. If two prices match, the longest name wins. A model with no price is left out of the total, and the report says which one. You can also set the file once for every script with the `SAVI_LOCAL_PRICING` environment variable. If the file has a mistake, SAVI tells you what and where.
 
+#### Prices for cached prompts
+
+Some providers charge less for a prompt they have cached, and some charge more to store it. With two numbers, SAVI charges all input at the full price, and the report says how many calls that affects. To count cached tokens properly, name the prices:
+
+```json
+{
+  "your-model": {"input": 3.00, "output": 15.00, "cached_input": 0.30, "cache_write": 3.75, "cache_write_1h": 6.00}
+}
+```
+
+These numbers are examples. Only `input` and `output` are required. Leave out any your provider does not charge for separately. `cache_write_1h` is for providers that charge more to keep a prompt for an hour. The SDK does not see every provider's cache use: Cohere does not report it.
+
 ### 9. Share the report
 
 The report is one file, so you can email it or drop it in a chat. It holds counts, model names, tokens, response times, costs from your prices, and the types of personal data found. It never holds what was asked or answered. Workflow, agent and user names do appear. To swap them for neutral labels:

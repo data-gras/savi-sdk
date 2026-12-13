@@ -204,6 +204,7 @@ def summarize(events=None):
         "cost_usd": sum(e["cost_usd"] for e in priced) if priced else None,
         "priced_calls": len(priced),
         "log_priced_calls": sum(1 for e in priced if e.get("cost_source") == "log"),
+        "cache_unpriced_calls": sum(1 for e in priced if e.get("cost_cache_unpriced")),
         "billable_calls": len(billable),
         "unpriced_models": unpriced,
         "cache_hits": sum(1 for e in ev if e.get("is_cache_hit")),
@@ -228,6 +229,10 @@ def _coverage(s):
     if s["log_priced_calls"]:
         which = "All of them use" if s["log_priced_calls"] == s["priced_calls"] else f"{s['log_priced_calls']:,} of them use"
         text += f" {which} the cost LiteLLM recorded in its log, marked (log)."
+    if s["cache_unpriced_calls"]:
+        n = s["cache_unpriced_calls"]
+        text += (f" {_n(n, 'call')} used the provider's prompt cache with no cache price given, so the full input price was used"
+                 " and the real cost may differ.")
     return text
 
 
@@ -461,10 +466,16 @@ def build_html(events, sdk_version=None, demo=False, hide_names=False, rates_not
         if e.get("cost_rate_key") and e.get("cost_rates"):
             used[e["cost_rate_key"]] = e["cost_rates"]
     if used:
-        rows = "".join(f"<tr><td data-label=Model>{_e(k)}<td class=n data-label='Input per 1M tokens'>{_price(v[0])}<td class=n data-label='Output per 1M tokens'>{_price(v[1])}"
+        # A cache price column appears only when someone gave that price.
+        cols = [(i, name) for i, name in enumerate(("Input", "Output", "Cached input", "Cache write", "1-hour cache write"))
+                if i < 2 or any(len(v) > i and v[i] is not None for v in used.values())]
+        rows = "".join(f"<tr><td data-label=Model>{_e(k)}"
+                       + "".join(f"<td class=n data-label='{name} per 1M tokens'>{_price(v[i]) if len(v) > i and v[i] is not None else '-'}"
+                                 for i, name in cols)
                        for k, v in used.items())
+        heads = "".join(f"<th class=n>{name} per 1M tokens (USD)" for _, name in cols)
         source = f" (source: {_e(rates_note)})" if rates_note else ""
-        out.append(f"<h2>Prices used</h2><div class='panel wrap'><table><thead><tr><th>Model<th class=n>Input per 1M tokens (USD)<th class=n>Output per 1M tokens (USD)"
+        out.append(f"<h2>Prices used</h2><div class='panel wrap'><table><thead><tr><th>Model{heads}"
                    f"</thead><tbody>{rows}</tbody></table></div><p class=note>The person who ran this report entered these prices{source}. "
                    "Check them against your provider's pricing page.</p>")
 

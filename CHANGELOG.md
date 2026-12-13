@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.23.0
 
 ### Fixed
 
@@ -10,6 +10,9 @@
 - One call record that cannot be sent as JSON, such as one holding a `datetime` or `NaN`, no longer stops all sending until the agent restarts. That record is skipped and logged with its event ID, and the rest of the batch is sent. Any other unexpected error is logged and the sender keeps running.
 - Calls held through an outage longer than 24 hours are stored. SAVI's live ingest refuses calls over 24 hours old, and savi-sdk used to log them as not stored and drop them. They now go to `/v1/events/bulk-import` once more than 24 hours and 5 minutes old, up to 500 at a time. A call refused by either route for its age, as happens when this machine's clock and SAVI's differ, is kept and tried on the other.
 - Calls made in worker processes are sent. A client created before the workers start (Gunicorn `--preload`, Celery, `multiprocessing` with fork) used to lose every call made in a worker, because the sender thread did not carry over, and a worker could stall if the parent held the buffer lock at the fork. Each worker now starts its own sender with an empty buffer. A `multiprocessing` worker also sends what is left when it ends normally, which `atexit` did not do.
+- Local costs can now price the provider's prompt cache. Every input token used to be charged at the full input price, so calls that read from a cache looked too expensive and calls that wrote to one could look too cheap. Add `cached_input`, `cache_write` and `cache_write_1h` to a model's price: `{"your-model": {"input": 3, "output": 15, "cached_input": 0.3}}`. Prices given as two numbers work as before.
+- The report and the printed summary say how many calls used a provider cache with no cache price.
+- Imported logs keep their cache-write counts (LiteLLM, OpenTelemetry, SAVI events and saved Anthropic responses).
 
 ### Added
 
@@ -20,6 +23,7 @@
 - `client.responses.create()` is counted on the OpenAI and Azure OpenAI wrappers, sync and async, streamed or not, with the same personal-data check, policy check, `send_masked` and content capture as chat. A reply cut short by `max_output_tokens` is reported as `length`, the value SAVI's truncation check reads.
 - `enable_auto_instrumentation()` also counts `responses.create()` on plain `openai.OpenAI()` clients.
 - `client.messages.stream()` is counted on the Anthropic wrappers and under `enable_auto_instrumentation()`: one event when the stream ends, fails or is closed, however it is read. The policy check runs when the stream is opened, and `send_masked` applies.
+- SAVI's OpenTelemetry export includes `gen_ai.usage.cache_read.input_tokens` and `gen_ai.usage.cache_creation.input_tokens`.
 
 ## 0.22.0
 
