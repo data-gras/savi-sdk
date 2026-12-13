@@ -15,6 +15,7 @@ _PROVIDER_EXPORTS = {
     "SaviAnthropic":      ("savi.anthropic",     "SaviAnthropic"),
     "SaviAsyncAnthropic": ("savi.anthropic",     "SaviAsyncAnthropic"),
     "SaviVertexAI":       ("savi.google_vertex", "SaviVertexAI"),
+    "SaviGenAI":          ("savi.google_genai",  "SaviGenAI"),
     "SaviAzureOpenAI":    ("savi.azure_openai",  "SaviAzureOpenAI"),
     "SaviAsyncAzureOpenAI": ("savi.azure_openai", "SaviAsyncAzureOpenAI"),
     # SaviBedrockRuntime and SaviMistral are async-capable via methods on the

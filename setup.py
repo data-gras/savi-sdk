@@ -42,10 +42,11 @@ setup(
     python_requires=">=3.11",
     install_requires=["httpx>=0.27.0"],
     extras_require={
-        "dev":     ["pytest>=8.2.0", "pytest-asyncio>=0.23.7", "openai>=1.0.0", "anthropic>=0.25.0", "mcp>=1.0.0", "boto3>=1.34.0", "opentelemetry-sdk>=1.24.0", "opentelemetry-exporter-otlp-proto-http>=1.24.0"],
+        "dev":     ["pytest>=8.2.0", "pytest-asyncio>=0.23.7", "google-genai>=1.0.0", "openai>=1.0.0", "anthropic>=0.25.0", "mcp>=1.0.0", "boto3>=1.34.0", "opentelemetry-sdk>=1.24.0", "opentelemetry-exporter-otlp-proto-http>=1.24.0"],
         "openai":  ["openai>=1.0.0"],
         "anthropic": ["anthropic>=0.25.0"],
         "google":  ["google-cloud-aiplatform>=1.55.0", "vertexai>=1.55.0"],
+        "genai":   ["google-genai>=1.0.0"],
         "azure":   ["openai>=1.0.0"],
         "bedrock": ["boto3>=1.34.0"],
         "cohere":  ["cohere>=5.3.0"],
@@ -55,7 +56,7 @@ setup(
         "otel":    ["opentelemetry-sdk>=1.24.0", "opentelemetry-exporter-otlp-proto-http>=1.24.0"],
         "all":     [
             "openai>=1.0.0", "anthropic>=0.25.0",
-            "google-cloud-aiplatform>=1.55.0", "vertexai>=1.55.0",
+            "google-cloud-aiplatform>=1.55.0", "vertexai>=1.55.0", "google-genai>=1.0.0",
             "boto3>=1.34.0",
             "cohere>=5.3.0",
             "mistralai>=1.0.0,<2",

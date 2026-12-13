@@ -7,6 +7,8 @@ from openai.types.chat import ChatCompletion
 from savi.pii import fingerprint
 from savi.cache import ResponseCache
 from savi import usage as _usage
+from savi._passthrough import ClientPassThrough, PassThrough, mark_instrumented
+from savi.openai_responses import AsyncResponsesProxy, ResponsesProxy
 from savi.content import ContentCapture, resolve_capture, OpenAIContentMixin
 
 _log = logging.getLogger(__name__)
@@ -35,13 +37,13 @@ def _build_masker(mask_pii, pii_entities, pii_exclude_entities=None):
         return None
 
 
-class SaviAzureOpenAI:
+class SaviAzureOpenAI(ClientPassThrough):
     """Drop-in replacement for openai.AzureOpenAI with SAVI observability.
 
     Usage:
         client = SaviAzureOpenAI(
             azure_endpoint="https://my-resource.openai.azure.com/",
-            api_key="...",
+            api_key="...",            # or azure_ad_token_provider=... for Microsoft Entra sign-in
             api_version="2024-02-01",
             savi_key="sk_...",
             tenant_id="ten_acme",
@@ -60,8 +62,8 @@ class SaviAzureOpenAI:
     def __init__(
         self,
         azure_endpoint: str,
-        api_key: str,
-        api_version: str,
+        api_key: "str | None" = None,
+        api_version: "str | None" = None,
         savi_key: "str | None" = None,
         tenant_id: "str | None" = None,
         team_id: str = "default",
@@ -79,6 +81,9 @@ class SaviAzureOpenAI:
         local_mode: bool = False,
         local_pricing: "dict[str, tuple[float, float]] | None" = None,
         capture_content: "bool | ContentCapture" = False,
+        # Microsoft Entra sign-in instead of a key: a function returning a fresh token, or one token.
+        azure_ad_token_provider=None,
+        azure_ad_token: "str | None" = None,
         _collector=None,
     ):
         from openai import AzureOpenAI as _AzureOpenAI
@@ -86,6 +91,8 @@ class SaviAzureOpenAI:
             azure_endpoint=azure_endpoint,
             api_key=api_key,
             api_version=api_version,
+            azure_ad_token_provider=azure_ad_token_provider,
+            azure_ad_token=azure_ad_token,
         )
         self._tenant_id = tenant_id
         self._team_id   = team_id
@@ -98,17 +105,25 @@ class SaviAzureOpenAI:
         cache  = ResponseCache(cache_ttl_seconds, cache_max_size, cache_scope) if enable_cache else None
         # Prevent auto_instrument from wrapping this client a second time
         # (AzureOpenAI shares the same completions class OpenAI uses).
-        self._inner.chat.completions._savi_instrumented = True
+        mark_instrumented(self._inner)
         self.chat = _ChatProxy(self._inner, self._collector.emit, tenant_id, team_id, masker, workload_type, cache)
         self.chat.completions._content = resolve_capture(capture_content)
+        self.responses = ResponsesProxy(self._inner, self._collector.emit, tenant_id, team_id, masker, workload_type,
+                                provider="azure")
+        self.responses._content = self.chat.completions._content
 
 
-class _ChatProxy:
+class _ChatProxy(PassThrough):
+    _target_path = ("chat",)
+
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
+        self._inner      = inner
         self.completions = _CompletionsProxy(inner, emit_fn, tenant_id, team_id, masker, workload_type, cache)
 
 
-class _CompletionsProxy(OpenAIContentMixin):
+class _CompletionsProxy(OpenAIContentMixin, PassThrough):
+    _target_path = ("chat", "completions")
+
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
         self._inner        = inner
         self._emit          = emit_fn
@@ -214,7 +229,7 @@ def _build_payload(tenant_id, team_id, response, latency_ms, fp, pii_flagged, pi
     return payload
 
 
-class SaviAsyncAzureOpenAI:
+class SaviAsyncAzureOpenAI(ClientPassThrough):
     """Async-native equivalent of SaviAzureOpenAI, wraps openai.AsyncAzureOpenAI
     so it can be awaited from async application code. Same constructor shape
     and emitted-event contract as SaviAzureOpenAI.
@@ -228,8 +243,8 @@ class SaviAsyncAzureOpenAI:
     def __init__(
         self,
         azure_endpoint: str,
-        api_key: str,
-        api_version: str,
+        api_key: "str | None" = None,
+        api_version: "str | None" = None,
         savi_key: "str | None" = None,
         tenant_id: "str | None" = None,
         team_id: str = "default",
@@ -247,6 +262,9 @@ class SaviAsyncAzureOpenAI:
         local_mode: bool = False,
         local_pricing: "dict[str, tuple[float, float]] | None" = None,
         capture_content: "bool | ContentCapture" = False,
+        # Microsoft Entra sign-in instead of a key: a function returning a fresh token, or one token.
+        azure_ad_token_provider=None,
+        azure_ad_token: "str | None" = None,
         _collector=None,
     ):
         from openai import AsyncAzureOpenAI as _AsyncAzureOpenAI
@@ -254,6 +272,8 @@ class SaviAsyncAzureOpenAI:
             azure_endpoint=azure_endpoint,
             api_key=api_key,
             api_version=api_version,
+            azure_ad_token_provider=azure_ad_token_provider,
+            azure_ad_token=azure_ad_token,
         )
         self._tenant_id = tenant_id
         self._team_id   = team_id
@@ -265,17 +285,25 @@ class SaviAsyncAzureOpenAI:
         masker = _build_masker(mask_pii, pii_entities, pii_exclude_entities)
         cache  = ResponseCache(cache_ttl_seconds, cache_max_size, cache_scope) if enable_cache else None
         # Prevent auto_instrument from wrapping this client a second time.
-        self._inner.chat.completions._savi_instrumented = True
+        mark_instrumented(self._inner)
         self.chat = _AsyncChatProxy(self._inner, self._collector.emit, tenant_id, team_id, masker, workload_type, cache)
         self.chat.completions._content = resolve_capture(capture_content)
+        self.responses = AsyncResponsesProxy(self._inner, self._collector.emit, tenant_id, team_id, masker, workload_type,
+                                provider="azure")
+        self.responses._content = self.chat.completions._content
 
 
-class _AsyncChatProxy:
+class _AsyncChatProxy(PassThrough):
+    _target_path = ("chat",)
+
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
+        self._inner      = inner
         self.completions = _AsyncCompletionsProxy(inner, emit_fn, tenant_id, team_id, masker, workload_type, cache)
 
 
-class _AsyncCompletionsProxy(OpenAIContentMixin):
+class _AsyncCompletionsProxy(OpenAIContentMixin, PassThrough):
+    _target_path = ("chat", "completions")
+
     def __init__(self, inner, emit_fn, tenant_id, team_id, masker, workload_type=None, cache=None):
         self._inner        = inner
         self._emit          = emit_fn

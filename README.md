@@ -8,7 +8,7 @@
 
 **See what your AI calls cost and which ones carry personal data, in one report made on your own computer.**
 
-savi-sdk wraps the client you already use for OpenAI, Azure OpenAI, Anthropic, Google Vertex AI, AWS Bedrock, Cohere or Mistral. Your call still goes straight to the provider. In local mode nothing is sent to SAVI, and you need no account.
+savi-sdk wraps the client you already use for OpenAI, Azure OpenAI, Anthropic, Google Vertex AI or Gemini (google-genai), AWS Bedrock, Cohere or Mistral. Your call still goes straight to the provider. In local mode nothing is sent to SAVI, and you need no account.
 
 ![The top of a SAVI sample report made from made-up calls: 8 AI calls, about $0.01 for the priced calls, 1 with personal data, 1 answered from the cache, 1 failed. Below are totals, cost by model, and what SAVI noticed.](https://raw.githubusercontent.com/data-gras/savi-sdk/main/docs/sample-report.png)
 

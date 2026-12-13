@@ -4,7 +4,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from savi.precheck import PolicyPrecheck, PrecheckResult, SaviPolicyBlocked
+from savi.precheck import PolicyPrecheck, SaviPolicyBlocked
 
 
 def _reply(decision="allow", **extra):

@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `SaviOpenAI`, `SaviAsyncOpenAI`, `SaviAzureOpenAI` and `SaviAsyncAzureOpenAI` no longer crash an agent that uses a call the wrapper does not wrap, such as `client.responses`, `client.beta`, `client.models` or `client.chat.completions.parse()`. These calls now go to OpenAI's own client. SAVI does not count them.
+- `SaviAnthropic` and `SaviAsyncAnthropic` no longer crash an agent that uses `client.messages.stream()`, `client.messages.count_tokens()`, `client.messages.batches`, `client.models` or `client.beta`. Calls other than `stream` go to Anthropic's own client uncounted.
+- `client.with_options(...)` and `client.copy(...)` return a SAVI client instead of failing, so calls made through them are counted.
+- One call record that cannot be sent as JSON, such as one holding a `datetime` or `NaN`, no longer stops all sending until the agent restarts. That record is skipped and logged with its event ID, and the rest of the batch is sent. Any other unexpected error is logged and the sender keeps running.
+- Calls held through an outage longer than 24 hours are stored. SAVI's live ingest refuses calls over 24 hours old, and savi-sdk used to log them as not stored and drop them. They now go to `/v1/events/bulk-import` once more than 24 hours and 5 minutes old, up to 500 at a time. A call refused by either route for its age, as happens when this machine's clock and SAVI's differ, is kept and tried on the other.
+- Calls made in worker processes are sent. A client created before the workers start (Gunicorn `--preload`, Celery, `multiprocessing` with fork) used to lose every call made in a worker, because the sender thread did not carry over, and a worker could stall if the parent held the buffer lock at the fork. Each worker now starts its own sender with an empty buffer. A `multiprocessing` worker also sends what is left when it ends normally, which `atexit` did not do.
+
+### Added
+
+- `SaviGenAI` for Google's newer library, `google-genai` (`pip install "savi-sdk[genai]"`). Counts `models.generate_content` and `models.generate_content_stream`, sync and async (`client.aio`). Thinking tokens are counted as output, as Gemini bills them. Other calls, including chats, go to google-genai uncounted. `SaviVertexAI` still covers the older `vertexai` library.
+- `SaviAzureOpenAI` and `SaviAsyncAzureOpenAI` work without a key: `azure_ad_token_provider` (Microsoft Entra sign-in, a new token on each call) or `azure_ad_token`. `api_key` and `api_version` are now optional; left out, OpenAI's client reads `AZURE_OPENAI_API_KEY` and `OPENAI_API_VERSION`. Calls that pass all three by position still work.
+- `base_url` on `SaviAnthropic` and `SaviAsyncAnthropic`, for Claude calls sent through a company AI gateway. The OpenAI wrappers already had it. Left out, Anthropic's client still reads `ANTHROPIC_BASE_URL`.
+- `SAVI_SEND_NOW=1` sends each call before it returns, for AWS Lambda and other functions that are paused or stopped before the background sender runs. On by default inside AWS Lambda; `SAVI_SEND_NOW=0` turns it off. `AsyncEventEmitter(send_now=...)` sets it in code.
+- `client.responses.create()` is counted on the OpenAI and Azure OpenAI wrappers, sync and async, streamed or not, with the same personal-data check, policy check, `send_masked` and content capture as chat. A reply cut short by `max_output_tokens` is reported as `length`, the value SAVI's truncation check reads.
+- `enable_auto_instrumentation()` also counts `responses.create()` on plain `openai.OpenAI()` clients.
+- `client.messages.stream()` is counted on the Anthropic wrappers and under `enable_auto_instrumentation()`: one event when the stream ends, fails or is closed, however it is read. The policy check runs when the stream is opened, and `send_masked` applies.
+
 ## 0.22.0
 
 ### Fixed

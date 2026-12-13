@@ -60,7 +60,7 @@ def test_a_stream_that_fails_midway_sends_an_error_event_and_the_error_still_rea
 
     def gen():
         yield _oa_chunk(TEXT)
-        raise ConnectionError(f"reset while streaming")
+        raise ConnectionError("reset while streaming")
     with pytest.raises(ConnectionError):
         list(_stream_call(_openai(sink), gen()))
     assert len(sink.events) == 1

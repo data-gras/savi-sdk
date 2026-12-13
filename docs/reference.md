@@ -11,7 +11,8 @@ pip install savi-sdk
 # With your provider
 pip install "savi-sdk[openai]"      # OpenAI / Azure OpenAI
 pip install "savi-sdk[anthropic]"   # Anthropic Claude
-pip install "savi-sdk[google]"      # Google Vertex AI
+pip install "savi-sdk[google]"      # Google Vertex AI (vertexai library)
+pip install "savi-sdk[genai]"       # Google Gemini (google-genai library)
 pip install "savi-sdk[bedrock]"     # AWS Bedrock (boto3)
 pip install "savi-sdk[cohere]"      # Cohere
 pip install "savi-sdk[mistral]"     # Mistral AI
@@ -105,13 +106,27 @@ codebase that streams or uses an agent framework.
 
 | Provider | Class | Method |
 |---|---|---|
-| OpenAI | `SaviOpenAI` | `client.chat.completions.create()` |
-| Anthropic | `SaviAnthropic` | `client.messages.create()` |
-| Azure OpenAI | `SaviAzureOpenAI` | `client.chat.completions.create()` |
+| OpenAI | `SaviOpenAI` | `client.chat.completions.create()`, `client.embeddings.create()`, `client.responses.create()` |
+| Anthropic | `SaviAnthropic` | `client.messages.create()`, `client.messages.stream()` |
+| Azure OpenAI | `SaviAzureOpenAI` | `client.chat.completions.create()`, `client.responses.create()` |
 | Google Vertex AI | `SaviVertexAI` | `model.generate_content()` |
+| Google Gemini (google-genai) | `SaviGenAI` | `client.models.generate_content()`, `client.models.generate_content_stream()`, and both under `client.aio` |
 | AWS Bedrock | `SaviBedrockRuntime` | `client.converse()` |
 | Cohere | `SaviCohere` | `client.chat()` |
 | Mistral | `SaviMistral` | `client.chat.complete()` |
+
+On the OpenAI, Azure OpenAI and Anthropic wrappers, every other call (`client.beta`, `client.models`, `client.files`,
+`client.responses.retrieve()`, `client.chat.completions.parse()`, `client.messages.count_tokens()`,
+`client.messages.batches` and so on) goes straight to the provider's own client. Those calls work as before, but
+SAVI does not count them. `client.with_options(...)` and
+`client.copy(...)` return a SAVI client, so calls made through them are counted.
+
+`client.responses.create()` is counted like a chat call, streamed or not, with the same personal-data check,
+policy check and `send_masked` option. The response cache does not apply to it.
+
+`client.messages.stream()` is counted once, when the stream ends, fails or is closed, however you read it
+(`for event in stream`, `stream.text_stream`, `stream.get_final_message()`). The policy check runs when the
+stream is opened, before any request is sent.
 
 ### Anthropic
 ```python
@@ -124,6 +139,57 @@ response = client.messages.create(
     max_tokens=1024,
 )
 ```
+
+If your company sends Claude calls through its own AI gateway, give its address:
+`SaviAnthropic(api_key="...", base_url="https://ai-gateway.example.com/anthropic", ...)`,
+the same on `SaviAsyncAnthropic`. Left out, Anthropic's client reads
+`ANTHROPIC_BASE_URL`. Calls are counted as usual. The gateway must accept
+Anthropic's own request format and return Anthropic's usage numbers; one that
+turns calls into another provider's format needs that provider's wrapper. Tested
+against a local stand-in, not against a named gateway product.
+
+### Google Gemini (google-genai)
+
+For code written with Google's newer library (`from google import genai`):
+
+```python
+from savi import SaviGenAI
+
+client = SaviGenAI(api_key="...", savi_key="sk_savi_...", tenant_id="ten_acme")
+# or SaviGenAI(vertexai=True, project="my-project", location="us-central1", ...)
+response = client.models.generate_content(model="gemini-2.5-flash", contents="Hello")
+```
+
+`SaviGenAI` takes the same arguments as `genai.Client`, or an existing one as `client=`. A stream is counted once,
+when it ends, fails or is closed. Gemini bills thinking tokens as output but reports them apart, so SAVI adds them
+to `tokens_out`. Every other call (`client.chats`, `client.files`, `client.models.embed_content` and so on) goes to
+google-genai unchanged and is not counted; a chat's messages are therefore not counted. The response cache, the
+policy check and `send_masked` are not offered on this wrapper. Code that uses the older `vertexai` library keeps
+using `SaviVertexAI`.
+
+### Azure OpenAI
+
+With a key: `SaviAzureOpenAI(azure_endpoint="https://my-resource.openai.azure.com/", api_key="...", api_version="2024-10-21", ...)`.
+
+Signed in with Microsoft Entra instead of a key:
+
+```python
+from azure.identity import DefaultAzureCredential, get_bearer_token_provider
+from savi import SaviAzureOpenAI
+
+token_provider = get_bearer_token_provider(DefaultAzureCredential(), "https://cognitiveservices.azure.com/.default")
+client = SaviAzureOpenAI(
+    azure_endpoint="https://my-resource.openai.azure.com/",
+    api_version="2024-10-21",
+    azure_ad_token_provider=token_provider,
+    savi_key="sk_savi_...", tenant_id="ten_acme",
+)
+```
+
+`azure_ad_token_provider` is asked for a token on each call, so an expired one is replaced. `azure_ad_token`
+takes one fixed token instead. `SaviAsyncAzureOpenAI` takes the same, and its provider may be async. Both go
+straight to OpenAI's Azure client; SAVI never sees the token. `azure-identity` is Microsoft's library and is not
+installed with savi-sdk.
 
 ### AWS Bedrock
 ```python
@@ -328,8 +394,8 @@ Safe to use alongside `SaviOpenAI`/`SaviAnthropic` in the same process;
 a wrapped client's own masking/reporting isn't duplicated by the
 process-wide patch.
 
-Scope: chat/message completion calls only, sync and async, for OpenAI and
-Anthropic. No embeddings and no response caching on this path (both still
+Scope: chat/message completion calls, sync and async, for OpenAI and
+Anthropic, OpenAI's `responses.create()` and Claude's `messages.stream()`. No embeddings and no response caching on this path (both still
 require `SaviOpenAI`/`SaviAnthropic` directly). Only the providers whose
 package is actually installed are patched.
 
@@ -963,21 +1029,54 @@ or completion text, matching every wrapper's existing PII-masking behavior.
 
 ## What happens if SAVI is unreachable
 
-Telemetry delivery **never blocks or raises in your application code**,
-regardless of whether the SAVI backend is up. `emit()` only appends to an
-in-memory ring buffer (10,000 events, oldest dropped once full); a background
-thread batches and POSTs it every `flush_interval_secs` (default 5s).
+Telemetry delivery **never raises in your application code**, regardless of
+whether the SAVI backend is up. By default it never blocks either: `emit()`
+only appends to an in-memory ring buffer (10,000 events, oldest dropped once
+full); a background thread batches and POSTs it every `flush_interval_secs`
+(default 5s). With `SAVI_SEND_NOW` on (below), each call waits for its send,
+up to 5 seconds when SAVI does not answer.
 
 - A permanent rejection (401/403/422, e.g. a dead key) is logged
   (`savi-sdk: ingest rejected ...`) and the batch is dropped, since retrying
   an invalid key won't fix itself.
 - A transient failure (connection error, timeout, or 408/429/500/502/503/504)
   is logged and the batch is requeued to try again on the next flush tick.
+- An event that cannot be sent as JSON (for example one holding a `datetime`
+  or `NaN`) is skipped and logged (`savi-sdk: event <id> not sent, it is not
+  valid JSON`); the rest of its batch is still sent. Any other unexpected
+  error is logged and the background thread keeps running.
+- SAVI's live ingest takes calls up to 24 hours old. Calls older than that,
+  held through a longer outage, are sent to `/v1/events/bulk-import` instead,
+  up to 500 at a time, once they are more than 24 hours and 5 minutes old.
+  Calls within 5 minutes either side of 24 hours wait until then, so a small
+  difference between this machine's clock and SAVI's cannot send one to the
+  wrong place; a call either route refuses for its age is kept and tried on the
+  other. Bulk import does not apply live policies, spend caps or alerts to
+  these calls, since they describe the past; they are priced and stored.
 - A prolonged outage can still lose events once the 10,000-event ring buffer
   fills, since it's bounded, not unbounded queueing. This is a real limit,
   not just a theoretical one, on a very long outage under sustained volume.
 - On process exit, whatever's still buffered is flushed once, best-effort
   (`atexit`), so a normal shutdown doesn't lose the last few seconds of data.
+  A `multiprocessing` worker, which ends without running `atexit`, is flushed
+  the same way when it ends normally (`pool.close()` then `pool.join()`). A
+  worker that is killed, as `with Pool() as pool:` does on leaving the block,
+  loses what it had not sent: use `SAVI_SEND_NOW=1` there.
+
+### Worker processes
+
+A client created before the workers start (Gunicorn with `--preload`, Celery,
+`multiprocessing` with fork) keeps working in each worker: the worker starts
+its own sender and its own empty buffer, so no call is sent twice and a lock
+held by the parent at the moment of the fork cannot stall it.
+
+### AWS Lambda and other short-lived functions
+
+A paused function never runs the background sender, so calls can be lost when
+the function is stopped. Set `SAVI_SEND_NOW=1` and each call is sent before it
+returns to your code. It is on by default inside AWS Lambda (when
+`AWS_LAMBDA_FUNCTION_NAME` is set); `SAVI_SEND_NOW=0` turns it off. A call that
+cannot be sent is kept and tried again with the next one.
 
 None of this applies in [Local Mode](#local-mode): there's no network call to
 fail in the first place. And none of it applies to the [response
@@ -999,6 +1098,7 @@ that doesn't touch the network regardless of `savi_key`/`local_mode`.
 | `local_pricing` | — | `None` (only used when `local_mode=True`) |
 | `batch_size` | — | `100` (events per telemetry POST; ignored when `local_mode=True`; see [above](#what-happens-if-savi-is-unreachable)) |
 | `flush_interval_secs` | — | `5.0` (how often the background thread flushes; ignored when `local_mode=True`) |
+| — | `SAVI_SEND_NOW` | off, but on inside AWS Lambda. `1` sends each call before it returns, `0` never does (see [AWS Lambda](#aws-lambda-and-other-short-lived-functions)) |
 | `enable_cache` | — | `False` (see [Response caching](#response-caching), 100% local) |
 | `cache_ttl_seconds` | — | `300.0` (only used when `enable_cache=True`) |
 | `cache_max_size` | — | `1000` (oldest entries evicted first; only used when `enable_cache=True`) |

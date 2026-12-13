@@ -207,7 +207,7 @@ def savi_async(mock_collector, mock_mistral_client_async):
 
 @pytest.mark.asyncio
 async def test_async_emits_event_on_chat_complete(savi_async, mock_collector):
-    response = await savi_async.chat.complete_async(model=_MODEL, messages=_MESSAGES)
+    await savi_async.chat.complete_async(model=_MODEL, messages=_MESSAGES)
 
     mock_collector.emit.assert_called_once()
     event = mock_collector.emit.call_args[0][0]
